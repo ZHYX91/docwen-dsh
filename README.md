@@ -30,7 +30,7 @@ The host looks on PATH for `DocWenCLI.exe` on Windows or `DocWenCLI` on other sy
 ## Combine replies or import a document
 
 - To combine several replies in one Word document, open each reply’s export dialog and select **Include in combined export in the DocWen panel**. Order and export them in the **DocWen** panel.
-- To import Word as Markdown, select a DOCX from your computer, workspace, attachments or a previous result in the panel. Choose **Download all files (ZIP)** and extract the archive so the Markdown can find its images. You can also preview a section and choose **Add section to draft**. Importing a file doesn’t automatically send its text to the model; you decide when to send the draft.
+- To import Word as Markdown, select a DOCX from your computer, workspace, attachments or a previous result in the panel. Choose **Download all files (ZIP)** and extract the archive so the Markdown can find its images. You can also preview a section and choose **Add section to draft**. This adds the section’s Markdown text only. Find any exported image files in the ZIP. Importing a file doesn’t automatically send its text to the model; you decide when to send the draft.
 - Under **Saved results**, you can download an individual file or the whole group, or remove a result.
 
 The workbench initially selects separate image files and standard Markdown image links for Word imports when Core offers those options. You can change either setting before importing.
