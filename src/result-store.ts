@@ -7,6 +7,7 @@ export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 export const sessionKey = /^[\w.:-]{1,180}$/u
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const PAGE_SIZE = 24
+const STAT_BATCH_SIZE = 16
 type ResultKey = { time: number; id: string }
 const newestFirst = (left: ResultKey, right: ResultKey) => right.time - left.time || right.id.localeCompare(left.id)
 
@@ -73,16 +74,23 @@ export class ResultStore {
     // The new result directory's write time comes from creating result.json
     // immediately before publication. Stat all names, parse only one page.
     const candidates: ResultKey[] = []
-    for (const id of names) {
+    const ids = names.filter(name => uuid.test(name))
+    for (let offset = 0; offset < ids.length; offset += STAT_BATCH_SIZE) {
       signal.throwIfAborted()
-      if (!uuid.test(id)) continue
-      const stat = await lstat(path.join(root, id)).catch(error => {
-        if (!absent(error)) throw error
-      })
-      if (!stat?.isDirectory()) continue
-      const key = { time: Math.trunc(stat.mtimeMs), id }
-      if (!boundary || newestFirst(key, boundary) > 0) candidates.push(key)
+      const batch = ids.slice(offset, offset + STAT_BATCH_SIZE)
+      const keys = await Promise.all(batch.map(async id => {
+        try {
+          const stat = await lstat(path.join(root, id))
+          if (stat.isDirectory()) return { time: Math.trunc(stat.mtimeMs), id }
+        } catch (error) {
+          if (!absent(error)) throw error
+        }
+      }))
+      for (const key of keys) {
+        if (key && (!boundary || newestFirst(key, boundary) > 0)) candidates.push(key)
+      }
     }
+    signal.throwIfAborted()
     candidates.sort(newestFirst)
     const results: Result[] = []
     let scanned = 0
