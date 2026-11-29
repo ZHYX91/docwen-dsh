@@ -15,12 +15,18 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (Node 26.13.1 / ${{ matrix.os }})
+    name: Verify (DSH ${{ matrix.dsh }} / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        dsh: ['0.2.3-alpha.2', '0.2.3-alpha.3']
+        include:
+          - dsh: '0.2.3-alpha.2'
+            core: '0.23.2'
+          - dsh: '0.2.3-alpha.3'
+            core: '0.24.1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,22 +47,28 @@ jobs:
           $tarball = Join-Path $env:RUNNER_TEMP $package.filename
           Get-FileHash -LiteralPath $tarball -Algorithm SHA256 | Format-List
           "DOCWEN_DSH_TEST_PACKAGE=$tarball" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Verify and unpack published DocWen 0.23.2
+      - name: Verify and unpack published DocWen ${{ matrix.core }}
         shell: pwsh
+        env:
+          DOCWEN_TEST_VERSION: ${{ matrix.core }}
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'docwen-core-0.23.2'
+          $version = $env:DOCWEN_TEST_VERSION
+          if ($version -notin @('0.23.2', '0.24.1')) { throw 'Unsupported test fixture version.' }
+          $root = Join-Path $env:RUNNER_TEMP "docwen-core-$version"
           $null = New-Item -ItemType Directory -Path $root
           if ($IsWindows) {
             $asset = 'DocWen-windows-x64.zip'
-            $sha256 = '8a93eaccb5cde346f594e9c77aeb91cc11fe2f559d39eef765cfdec44ae94ee1'
+            $sha256 = if ($version -eq '0.24.1') { '04fb2bfb07fdf3e95b9ec4cb82906b073c1fcbd0ccfa4057a2e3e6c4b73dae7f' }
+                      else { '8a93eaccb5cde346f594e9c77aeb91cc11fe2f559d39eef765cfdec44ae94ee1' }
             $name = 'DocWenCLI.exe'
           } else {
-            $asset = 'DocWenCLI-0.23.2-linux-x64.tar.gz'
-            $sha256 = '35e7eae157b57f65e5ee41ae99dd6169a3eeda77003baf9378519a078c2b3160'
+            $asset = "DocWenCLI-$version-linux-x64.tar.gz"
+            $sha256 = if ($version -eq '0.24.1') { '473d156559c0dd5797298e926cf32e53caaf7f419cf350e133f30c509aaa252e' }
+                      else { '35e7eae157b57f65e5ee41ae99dd6169a3eeda77003baf9378519a078c2b3160' }
             $name = 'DocWenCLI'
           }
           $archive = Join-Path $env:RUNNER_TEMP $asset
-          Invoke-WebRequest -Uri "https://github.com/ZHYX91/docwen/releases/download/0.23.2/$asset" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/ZHYX91/docwen/releases/download/$version/$asset" -OutFile $archive
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $sha256) {
             throw 'The DocWen release archive digest does not match the pinned distribution.'
           }
@@ -68,8 +80,10 @@ jobs:
           "DOCWEN_DSH_EXECUTABLE=$($binaries[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install the released DSH host
         shell: pwsh
+        env:
+          DSH_TEST_VERSION: ${{ matrix.dsh }}
         run: |
-          npm install --prefix "$env:RUNNER_TEMP/docwen-test-host" --no-audit --no-fund @deepseek-ai/dsh@0.2.3-alpha.2 pnpm@11.28.5
+          npm install --prefix "$env:RUNNER_TEMP/docwen-test-host" --no-audit --no-fund "@deepseek-ai/dsh@$env:DSH_TEST_VERSION" pnpm@11.28.5
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "$env:RUNNER_TEMP/docwen-test-host/node_modules/.bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "DSH_BIN=$env:RUNNER_TEMP/docwen-test-host/node_modules/@deepseek-ai/dsh/lib/bin.js" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
