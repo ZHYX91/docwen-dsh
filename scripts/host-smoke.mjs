@@ -172,7 +172,8 @@ export async function withInstalledHost(options, callback) {
     }
     await exec(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', tarball, fixture], {
       cwd: workspace,
-      env,
+      // Adding or removing another profile's hardlink changes ctime and triggers DSH client HMR.
+      env: { ...env, pnpm_config_package_import_method: 'copy' },
       timeout: 180000,
     })
     host = await boot(bin, workspace, env)

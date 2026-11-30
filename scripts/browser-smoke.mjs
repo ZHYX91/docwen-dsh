@@ -6,6 +6,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import { withInstalledHost } from './host-smoke.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
+const CORE_RESPONSE_TIMEOUT = 305000
 
 async function openFixture(page, sessionId) {
   const row = page.locator('[data-row-key="session:' + sessionId + '"]')
@@ -23,16 +24,18 @@ async function openPanel(page) {
   await page.getByLabel('Local files').waitFor({ state: 'visible' })
 }
 
+function isRun(request, sessionId) {
+  const url = new URL(request.url())
+  return request.method() === 'POST' && /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
+    && url.searchParams.get('action') === 'run' && url.searchParams.get('sessionId') === sessionId
+}
+
 async function runFromButton(page, sessionId, button) {
-  const matches = request => {
-    const url = new URL(request.url())
-    return request.method() === 'POST' && /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
-      && url.searchParams.get('action') === 'run' && url.searchParams.get('sessionId') === sessionId
-  }
+  const matches = request => isRun(request, sessionId)
   // The UI should dispatch promptly; Core gets its own five-minute task deadline.
   const [, response] = await Promise.all([
     page.waitForRequest(matches),
-    page.waitForResponse(response => matches(response.request()), { timeout: 305000 }),
+    page.waitForResponse(response => matches(response.request()), { timeout: CORE_RESPONSE_TIMEOUT }),
     button.click(),
   ])
   const result = await response.json()
@@ -135,6 +138,7 @@ async function checkBrowser(host) {
     await page.getByRole('combobox', { name: /^Operation/ }).selectOption('convert.docx.to_markdown')
     const posts = []
     let reads = 0
+    let normalRequest
     const routePattern = url => /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
       && url.searchParams.get('sessionId') === host.sessionId
     const intercept = async route => {
@@ -151,6 +155,7 @@ async function checkBrowser(host) {
           assert.ok(durable.some(item => item.id === taskId))
           return route.abort('failed')
         }
+        if (posts.length === 2) normalRequest = route.request()
       }
       if (action === 'result' && url.searchParams.get('resultId') === posts[0]) {
         reads++
@@ -163,8 +168,18 @@ async function checkBrowser(host) {
     const normal = page.getByRole('listitem').filter({ hasText: /normal-reply\.docx · / })
     await page.route(routePattern, intercept)
     try {
-      await page.getByRole('button', { name: 'Run batch', exact: true }).click()
+      const matches = request => isRun(request, host.sessionId)
+      const [first] = await Promise.all([
+        page.waitForRequest(matches),
+        page.getByRole('button', { name: 'Run batch', exact: true }).click(),
+      ])
+      // The host may still be converting. Start each UI assertion after its network outcome.
+      assert.equal(await first.response(), null, 'The first run response must be dropped')
       await lost.getByText(/Result not confirmed/).waitFor()
+      const second = normalRequest ?? await page.waitForRequest(matches)
+      const response = second.existingResponse() ?? await page.waitForResponse(
+        response => response.request() === second, { timeout: CORE_RESPONSE_TIMEOUT })
+      assert.ok(response.ok(), 'The other batch row must receive its result')
       await normal.getByText(/Completed/).waitFor()
       await page.getByRole('button', { name: 'Check and retry unfinished items', exact: true }).click()
       await lost.getByText(/Completed/).waitFor()
