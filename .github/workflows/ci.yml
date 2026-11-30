@@ -25,8 +25,10 @@ jobs:
         include:
           - dsh: '0.2.3-alpha.2'
             core: '0.23.2'
+            docx_proofread: unavailable
           - dsh: '0.2.3-alpha.3'
             core: '0.24.1'
+            docx_proofread: available
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -88,6 +90,8 @@ jobs:
           "$env:RUNNER_TEMP/docwen-test-host/node_modules/.bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "DSH_BIN=$env:RUNNER_TEMP/docwen-test-host/node_modules/@deepseek-ai/dsh/lib/bin.js" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install and exercise the packaged plugin in a disposable DSH profile
+        env:
+          DOCWEN_DSH_EXPECT_PROOFREAD: ${{ matrix.docx_proofread }}
         run: node scripts/host-smoke.mjs
       - name: Exercise the installed DSH session panel in Chromium
         shell: pwsh
