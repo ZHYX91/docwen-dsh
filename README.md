@@ -8,14 +8,14 @@ Export completed conversation replies, bring selected document sections into a d
 
 The DSH plugin installer calls `pnpm`. Keep it on the same PATH as the host. The DSH source tree for this release pins `pnpm@11.28.5`.
 
-A build from this source checkout supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3`, with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
+DocWen DSH `0.1.1` supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
 
-The already published 0.1.0 archive still requires Harness Web `0.2.3-alpha.2`. For that public preview, download `zhyx91-docwen-dsh-0.1.0.tgz` and `SHA256SUMS` from the [GitHub release](https://github.com/ZHYX91/docwen-dsh/releases/tag/0.1.0), verify the checksum, and install the archive with the last two commands below. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
+For the 0.1.1 public preview, choose that version on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases), download `zhyx91-docwen-dsh-0.1.1.tgz` and `SHA256SUMS`, and verify the checksum. The earlier 0.1.0 archive supports Harness Web `0.2.3-alpha.2` only. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
 
 From the directory where you downloaded the archive, run:
 
 ```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
 dsh web
 ```
 
