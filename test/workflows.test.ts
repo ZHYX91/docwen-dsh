@@ -42,7 +42,7 @@ test('collects a Markdown bundle with relative media and detects tampering befor
   const signal = new AbortController().signal
   const staging = path.join(root, 'engine')
   const output = path.join(root, 'result')
-  const source = '# First\n\nKeep image ![](images/file.png)\n\n# Second\n\nPick only this.'
+  const source = '# First\n\nKeep image ![](images/file.png)\n\n# **Next [steps](https://example.org)**\n\nPick only this.'
   try {
     await mkdir(staging)
     await mkdir(output)
@@ -66,8 +66,8 @@ test('collects a Markdown bundle with relative media and detects tampering befor
     const linkedOutput = path.join(root, 'linked-result')
     await symlink(output, linkedOutput, process.platform === 'win32' ? 'junction' : 'dir')
     assert.deepEqual(await readResultFile(linkedOutput, result.files[0], signal), bytes)
-    assert.deepEqual(sections(bytes.toString()).map(section => section.title), ['First', 'Second'])
-    assert.equal(sections(bytes.toString())[1].markdown, '# Second\n\nPick only this.')
+    assert.deepEqual(sections(bytes.toString()).map(section => 'title' in section && section.title), ['First', 'Next steps'])
+    assert.equal(sections(bytes.toString())[1].markdown, '# **Next [steps](https://example.org)**\n\nPick only this.')
     await writeFile(path.join(output, 'images', 'file.png'), 'bad')
     await assert.rejects(readResultFile(output, result.files[1], signal), /changed/)
     assert.throws(() => portablePath('a/../main.md'))
@@ -75,6 +75,15 @@ test('collects a Markdown bundle with relative media and detects tampering befor
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('marks generated labels for localization and preserves identically named user headings', () => {
+  assert.deepEqual(sections('Body.'), [{ label: 'entire', markdown: 'Body.' }])
+  assert.deepEqual(sections('Intro.\n\n# Introduction\n\n##\n'), [
+    { label: 'introduction', markdown: 'Intro.\n\n' },
+    { title: 'Introduction', markdown: '# Introduction\n\n' },
+    { label: 'untitled', markdown: '##\n' },
+  ])
 })
 
 test('cancels the accepted task and waits for the process range before returning', async () => {

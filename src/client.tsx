@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
-import type { Result, ResultFile } from './documents.js'
+import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { OptionFields } from './client-options.js'
 import { SessionBinding } from './client-session.js'
@@ -120,18 +120,20 @@ function statusText(job: Job, t: Text) {
   return t(...statuses[job.status])
 }
 function Download({ binding, result, file }: { binding: SessionBinding; result: Result; file: ResultFile }) {
-  return <a download href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
+  return <a download style={{ overflowWrap: 'anywhere' }} href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
 }
-interface Section { title: string; markdown: string }
+const sectionLabels = {
+  entire: ['Entire document', '全文'], introduction: ['Introduction', '引言'], untitled: ['Untitled section', '无标题章节'],
+} satisfies Record<string, [string, string]>
 function DocumentSections({ binding, result, inputActions, t }: {
   binding: SessionBinding; result: Result; inputActions?: Composer; t: Text
 }) {
-  const [sections, setSections] = useState<Section[]>([])
+  const [sections, setSections] = useState<DocumentSection[]>([])
   const [index, setIndex] = useState(0)
   const [feedback, setFeedback] = useState('')
   useEffect(() => {
     const ctrl = new AbortController()
-    void json<Section[]>(api(binding.sessionId, 'sections', { resultId: result.id }), { signal: ctrl.signal })
+    void json<DocumentSection[]>(api(binding.sessionId, 'sections', { resultId: result.id }), { signal: ctrl.signal })
       .then(v => { if (!ctrl.signal.aborted) setSections(v) })
       .catch(e => { if (!ctrl.signal.aborted) setFeedback(String(e)) })
     return () => ctrl.abort()
@@ -140,7 +142,7 @@ function DocumentSections({ binding, result, inputActions, t }: {
   return <div>
     {section && <>
       <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={index} onChange={e => { setIndex(Number(e.target.value)); setFeedback('') }}>
-        {sections.map((s,i) => <option key={i} value={i}>{s.title}</option>)}</select></label>
+        {sections.map((s,i) => <option key={i} value={i}>{'title' in s ? s.title : t(...sectionLabels[s.label])}</option>)}</select></label>
       <pre style={previewStyle}>{section.markdown}</pre>
       {inputActions && <button type="button" onClick={() => setFeedback(inputActions.insertQuote(section.markdown)
         ? t('Added to the conversation draft.', '已添加到对话草稿。') : t('The draft could not accept this section.', '无法将该章节添加到草稿。'))}>

@@ -102,6 +102,8 @@ async function checkBrowser(host) {
     const importId = await runFromButton(page, host.sessionId, page.getByRole('button', { name: 'Run', exact: true }))
     const primary = page.locator(':scope > a[download][href*="resultId=' + importId + '"]').filter({ hasText: /\.md$/i })
     const result = page.locator('li').filter({ has: primary }).first()
+    assert.ok(await result.evaluate(row => row.scrollWidth <= row.clientWidth + 1),
+      'The saved logical path and result controls must fit the session panel')
     await result.getByRole('button', { name: 'Open result' }).click()
     const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }))
     const mdPath = Object.keys(archive).find(p => /\.md$/i.test(p))
