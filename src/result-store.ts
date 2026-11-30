@@ -7,6 +7,7 @@ export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 export const sessionKey = /^[\w.:-]{1,180}$/u
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const PAGE_SIZE = 24
+const STAT_BATCH_SIZE = 16
 type ResultKey = { time: number; id: string }
 const newestFirst = (left: ResultKey, right: ResultKey) => right.time - left.time || right.id.localeCompare(left.id)
 
@@ -19,6 +20,26 @@ function pageKey(cursor: string): ResultKey {
   return { time, id }
 }
 
+// Keep only recent conversation indexes; manifests and artifact bytes are always read from disk.
+const MAX_RECENT_INDEXES = 4
+const MAX_INDEX_KEYS = 65_536
+type ResultIndex = { generation: string; ids: Set<string>; keys: ResultKey[] }
+
+async function directoryGeneration(root: string): Promise<string> {
+  const { dev, ino, ctimeNs, mtimeNs } = await lstat(root, { bigint: true })
+  return `${dev}:${ino}:${ctimeNs}:${mtimeNs}`
+}
+
+function pageStart(keys: ResultKey[], boundary: ResultKey): number {
+  let left = 0, right = keys.length
+  while (left < right) {
+    const middle = left + Math.floor((right - left) / 2)
+    if (newestFirst(keys[middle], boundary) <= 0) left = middle + 1
+    else right = middle
+  }
+  return left
+}
+
 async function directory(parent: string, name: string, create: boolean): Promise<string> {
   const target = path.join(parent, name)
   if (create) await mkdir(target, { recursive: true, mode: 0o700 })
@@ -28,7 +49,15 @@ async function directory(parent: string, name: string, create: boolean): Promise
 }
 
 export class ResultStore {
+  private readonly indexes = new Map<string, ResultIndex>()
+  private revision = 0
+
   constructor(readonly home: string) {}
+
+  private changed(root: string) {
+    this.revision++
+    this.indexes.delete(root)
+  }
   async root(session: string, create = false): Promise<string> {
     if (!sessionKey.test(session)) throw new Error('Invalid session identity.')
     if (create) await mkdir(this.home, { recursive: true, mode: 0o700 })
@@ -52,6 +81,7 @@ export class ResultStore {
     await writeFile(path.join(from, 'result.json'), JSON.stringify(result), { flag: 'wx', mode: 0o600 })
     signal.throwIfAborted()
     await rename(from, path.join(root, result.id))
+    this.changed(root)
   }
   async get(session: string, id: string) {
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')
@@ -60,32 +90,56 @@ export class ResultStore {
     if (result.id !== id) throw new Error('The saved result has an unexpected identity.')
     return { result, files: await directory(folder, 'files', false) }
   }
+  private async orderedKeys(root: string, firstPage: boolean, signal: AbortSignal): Promise<ResultKey[]> {
+    const revision = this.revision
+    const generation = await directoryGeneration(root)
+    const cached = this.indexes.get(root)
+    // A first-page refresh also checks membership, even on low-resolution filesystems.
+    if (cached?.generation === generation && !firstPage) return cached.keys
+    const ids = (await readdir(root)).filter(name => uuid.test(name))
+    if (cached?.generation === generation && ids.length === cached.ids.size &&
+        ids.every(id => cached.ids.has(id))) return cached.keys
+
+    // Existing results store publication order in the UUID directory's write time.
+    const keys: ResultKey[] = []
+    for (let offset = 0; offset < ids.length; offset += STAT_BATCH_SIZE) {
+      signal.throwIfAborted()
+      const batch = ids.slice(offset, offset + STAT_BATCH_SIZE)
+      const found = await Promise.all(batch.map(async id => {
+        try {
+          const stat = await lstat(path.join(root, id))
+          if (stat.isDirectory()) return { time: Math.trunc(stat.mtimeMs), id }
+        } catch (error) {
+          if (!absent(error)) throw error
+        }
+      }))
+      for (const key of found) if (key) keys.push(key)
+    }
+    signal.throwIfAborted()
+    keys.sort(newestFirst)
+    if (keys.length === ids.length && keys.length > PAGE_SIZE && ids.length <= MAX_INDEX_KEYS &&
+        await directoryGeneration(root) === generation && this.revision === revision) {
+      this.indexes.delete(root)
+      this.indexes.set(root, { generation, keys, ids: new Set(ids) })
+      if (this.indexes.size > MAX_RECENT_INDEXES) this.indexes.delete(this.indexes.keys().next().value!)
+    }
+    return keys
+  }
+
   async list(session: string, signal: AbortSignal, before?: string): Promise<ResultPage> {
     const boundary = before === undefined ? undefined : pageKey(before)
-    let root: string, names: string[]
+    signal.throwIfAborted()
+    let root: string, candidates: ResultKey[]
     try {
       root = await this.root(session)
-      names = await readdir(root)
+      candidates = await this.orderedKeys(root, !boundary, signal)
     } catch (error) {
       if (absent(error)) return { results: [] }
       throw error
     }
-    // The new result directory's write time comes from creating result.json
-    // immediately before publication. Stat all names, parse only one page.
-    const candidates: ResultKey[] = []
-    for (const id of names) {
-      signal.throwIfAborted()
-      if (!uuid.test(id)) continue
-      const stat = await lstat(path.join(root, id)).catch(error => {
-        if (!absent(error)) throw error
-      })
-      if (!stat?.isDirectory()) continue
-      const key = { time: Math.trunc(stat.mtimeMs), id }
-      if (!boundary || newestFirst(key, boundary) > 0) candidates.push(key)
-    }
-    candidates.sort(newestFirst)
+    signal.throwIfAborted()
     const results: Result[] = []
-    let scanned = 0
+    let scanned = boundary ? pageStart(candidates, boundary) : 0
     while (results.length < PAGE_SIZE && scanned < candidates.length) {
       signal.throwIfAborted()
       const { id } = candidates[scanned++]
@@ -119,6 +173,7 @@ export class ResultStore {
     const source = path.join(root, id)
     const trash = path.join(root, '.deleted-' + randomUUID())
     await rename(source, trash)
+    this.changed(root)
     await rm(trash, { recursive: true, force: true })
   }
 }
