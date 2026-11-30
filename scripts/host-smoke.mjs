@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { unzipSync, strFromU8 } from 'fflate'
+import { fromMarkdown } from 'mdast-util-from-markdown'
 
 const exec = promisify(execFile)
 const project = fileURLToPath(new URL('..', import.meta.url))
@@ -259,6 +260,23 @@ export async function withInstalledHost(options, callback) {
   }
 }
 
+// Inspect what a Markdown reader can open after extracting this two-image fixture.
+export function assertImportedImages(archive, markdownPath) {
+  assert.ok(Object.hasOwn(archive, markdownPath), 'The archive must contain the imported Markdown.')
+  const linked = new Set()
+  function visit(node) {
+    if (node.type === 'image') {
+      const target = path.posix.join(path.posix.dirname(markdownPath), decodeURIComponent(node.url))
+      assert.ok(Object.hasOwn(archive, target), 'Missing bundled image: ' + target)
+      linked.add(target)
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(fromMarkdown(strFromU8(archive[markdownPath])))
+  assert.equal(linked.size, 2, 'The imported Markdown must link to both fixture images.')
+  return linked
+}
+
 async function cancelPendingUpload(request, uri) {
   const taskId = randomUUID()
   const transport = new AbortController()
@@ -376,15 +394,13 @@ async function verifyHost({
       }),
     )
   ).json()
-  assert.ok(imported.files.filter((file) => file.media.startsWith('image/')).length === 2)
   const url = (action, fields = {}) => uri(action, { resultId: imported.id, ...fields })
   const sections = await (await checked(await request(url('sections')))).json()
   assert.ok(sections.some((section) => section.markdown.includes('second section')))
   const group = unzipSync(new Uint8Array(await (await checked(await request(url('archive')))).arrayBuffer()))
   for (const file of imported.files) assert.ok(Object.hasOwn(group, file.path))
-  const markdown = strFromU8(group[imported.files.find((it) => it.id === imported.primary).path])
-  for (const image of imported.files.filter((it) => it.media.startsWith('image/')))
-    assert.ok(markdown.includes(path.posix.basename(image.path)))
+  const linked = assertImportedImages(group, imported.files.find((it) => it.id === imported.primary).path)
+  assert.deepEqual(linked, new Set(imported.files.filter(file => file.media.startsWith('image/')).map(file => file.path)))
   const { results: reopened } = await (await checked(await request(uri('list')))).json()
   assert.ok(reopened.some((item) => item.id === imported.id))
   assert.ok(reopened.some((item) => item.id === exported.id))

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { unzipSync, strFromU8 } from 'fflate'
-import { withInstalledHost } from './host-smoke.mjs'
+import { assertImportedImages, withInstalledHost } from './host-smoke.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const CORE_RESPONSE_TIMEOUT = 305000
@@ -106,11 +106,7 @@ async function checkBrowser(host) {
     const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }))
     const mdPath = Object.keys(archive).find(p => /\.md$/i.test(p))
     assert.ok(mdPath, 'Bundle is missing the Markdown')
-    const markdown = strFromU8(archive[mdPath])
-    const images = [...markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map(m => m[1])
-    assert.equal(new Set(images).size, 2, 'Both explicit image references must survive the round trip')
-    const base = mdPath.split('/').slice(0, -1)
-    for (const ref of images) assert.ok(archive[[...base, decodeURIComponent(ref)].join('/')], 'Missing bundled image: ' + ref)
+    assertImportedImages(archive, mdPath)
     console.log('Browser: DOCX import and ZIP download contain Markdown and both referenced images.')
 
     step = 'reopening the session and selecting a single section'
