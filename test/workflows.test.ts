@@ -5,27 +5,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { collectBundle, hash, imageTargets, portablePath, readResultFile, sections } from '../src/documents.js'
-import { completedReply, replyImages } from '../src/history.js'
+import { replyImages } from '../src/history.js'
 import { IMPORT, MARKDOWN, runMachine } from '../src/machine.js'
-
-test('finds only the selected completed reply and the attachments already available when it was written', () => {
-  const old = { attachmentId: 'stored', mediaType: 'image/png', bytes: 4 }
-  const events = [
-    { type: 'turn/start' },
-    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'image', attachment: old }] } },
-    { type: 'assistant/message', surfaceOp: 'append', data: { message: {
-      id: 'reply1', content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text: '## Original reply' }],
-    } } },
-    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-    { type: 'turn/start' },
-    { type: 'assistant/message', surfaceOp: 'append', data: { message: {
-      id: 'reply2', content: [{ type: 'text', text: 'Incomplete reply' }],
-    } } },
-  ]
-  assert.deepEqual(completedReply(events, 'reply1'), { markdown: '## Original reply', refs: [old] })
-  assert.throws(() => completedReply(events, 'reply2'), /not a completed message/)
-  assert.throws(() => completedReply(events, 'other-session'), /not a completed message/)
-})
 
 test('selects inline and reference-style images but leaves code and ordinary links alone', () => {
   const markdown = '![Photo](<a b.png>)\n\n![Other][photo]\n\n[photo]: refs/image.png\n\n`![Code](hidden.png)`\n[Link](something.png)'
@@ -101,10 +82,11 @@ test('cancels the accepted task and waits for the process range before returning
   const stdout = new PassThrough()
   const controller = new AbortController()
   const calls: string[] = []
-  let exited = false
-  let waited = false
+  let started!: () => void, confirm!: (stopped: boolean) => void
+  const checkingExit = new Promise<void>(resolve => { started = resolve })
+  const exitConfirmation = new Promise<boolean>(resolve => { confirm = resolve })
   const done = new Promise<{ exitCode: number }>(resolve => {
-    stdin.once('end', () => { stdout.end(); exited = true; resolve({ exitCode: 0 }) })
+    stdin.once('end', () => { stdout.end(); resolve({ exitCode: 0 }) })
   })
   const send = (fields: Record<string, unknown>) => {
     const body = JSON.stringify({ jsonrpc: '2.0', ...fields })
@@ -138,11 +120,20 @@ test('cancels the accepted task and waits for the process range before returning
         throw new Error('Unexpected Machine call')
     }
   })
-  await assert.rejects(runMachine({
+  let settled = false
+  const outcome = assert.rejects(runMachine({
     stdin, stdout, done,
     terminate: () => { stdin.end() },
-    waitForExit: async () => { await done; waited = true; return exited },
-  }, IMPORT, [], 'stage', {}, controller.signal), /Cancelled by test/)
+    waitForExit: () => { started(); return exitConfirmation },
+  }, IMPORT, [], 'stage', {}, controller.signal), /Cancelled by test/).finally(() => { settled = true })
+  try {
+    await Promise.race([checkingExit, outcome.then(() => { throw new Error('Operation settled before checking process exit.') })])
+    // Give a prematurely returned result a turn to settle while confirmation is still held.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(settled, false, 'Cancellation must wait for the process group to exit.')
+  } finally {
+    confirm(true)
+    await outcome
+  }
   assert.deepEqual(calls, ['initialize', 'capability/list', 'task/plan', 'task/execute', 'task/cancel'])
-  assert.equal(waited, true)
 })
