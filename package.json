@@ -48,7 +48,7 @@
     "prepare": "node scripts/build.mjs"
   },
   "devDependencies": {
-    "@fastify/busboy": "3.2.1",
+    "@fastify/busboy": "3.2.6",
     "@types/node": "24.19.3",
     "@types/react": "18.3.32",
     "esbuild": "0.28.2",
