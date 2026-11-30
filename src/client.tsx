@@ -120,7 +120,7 @@ function statusText(job: Job, t: Text) {
   return t(...statuses[job.status])
 }
 function Download({ binding, result, file }: { binding: SessionBinding; result: Result; file: ResultFile }) {
-  return <a download href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
+  return <a download style={{ overflowWrap: 'anywhere' }} href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
 }
 const sectionLabels = {
   entire: ['Entire document', '全文'], introduction: ['Introduction', '引言'], untitled: ['Untitled section', '无标题章节'],
