@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerEntries, type EntryApi, type EntryHost } from '../src/entries.js'
-import { completedReply, readWorkspaceFile, type WorkspaceFiles } from '../src/history.js'
+import { readWorkspaceFile, type WorkspaceFiles } from '../src/history.js'
 
 const signal = new AbortController().signal
 const file = { id: 'word', path: 'Report.docx', sha256: 'f'.repeat(64), media: 'application/test', bytes: 50 }
@@ -92,27 +92,19 @@ test('workspace snapshot checks canonical containment before content and rejects
   const scope = { sessionId: 's', workspaceRoot: '/a/work' }
   const stat = { absolutePath: '/a/work/good', bytes: 1, version: 'v' }
   let reads = 0
+  const snapshot = { ...stat, offset: 0, eof: true, data: new Uint8Array(1) }
   const files: WorkspaceFiles = {
     scopeOf: async () => scope,
     stat: async () => stat,
-    readBytes: async () => { reads++; return { ...stat, offset: 0, eof: true, data: new Uint8Array(1) } },
+    readBytes: async () => { reads++; return snapshot },
   }
   await assert.rejects(readWorkspaceFile(files, scope, '../outside', 1, signal))
   await assert.rejects(readWorkspaceFile({ ...files, stat: async () => ({ ...stat, absolutePath: '/outside' }) }, scope, 'link/child', 1, signal))
   assert.equal(reads, 0)
   const [byte] = await readWorkspaceFile(files, scope, 'good', 1, signal)
   assert.equal(byte, 0)
-  const changed = { ...files, readBytes: async () => ({ ...stat, offset: 0, eof: true, data: new Uint8Array(1), version: 'new' }) }
-  await assert.rejects(readWorkspaceFile(changed, scope, 'good', 1, signal), /changed/)
-})
-
-test('only the named committed visible reply in a completed turn can be exported', () => {
-  const message = (id: string) => ({ type: 'assistant/message', surfaceOp: 'append', data: { message: {
-    id, content: [{ type: 'reasoning', text: 'secret' }, { type: 'text', text: id }],
-  } } })
-  const events = [{ type: 'turn/start' }, message('selected'), message('later')]
-  const end = (kind: string) => ({ type: 'turn/end', data: { reason: { kind } } })
-  assert.equal(completedReply([...events, end('completed')], 'selected').markdown, 'selected')
-  for (const bad of ['aborted', 'blocked', 'error']) assert.throws(() => completedReply([...events, end(bad)], 'selected'))
-  assert.throws(() => completedReply([message('selected'), end('completed')], 'selected'))
+  for (const reply of [{ version: 'new' }, { eof: false }, { offset: 1 }, { data: new Uint8Array(0) }]) {
+    const adapter = { ...files, readBytes: async () => ({ ...snapshot, ...reply }) }
+    await assert.rejects(readWorkspaceFile(adapter, scope, 'good', 1, signal), /changed or could not be read completely/)
+  }
 })

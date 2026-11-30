@@ -15,6 +15,21 @@ const reply = (turn: number, id: string, content: Json[], extra: Json = {}) => (
   type: 'assistant/message', surfaceOp: 'append', data: { turn, step: 1, message: { id, content }, ...extra },
 })
 
+test('exports visible text from the selected message only when its turn completed', () => {
+  const attachment = asset('available-before-reply')
+  const chosen = reply(1, 'selected', [{ type: 'reasoning', text: 'private' }, text('Visible answer')])
+  const messages = [start(1), user(1, [image(attachment)]), chosen, reply(1, 'later', [text('Different answer')])]
+  const events = [...messages, end(1, 'completed'), start(2), reply(2, 'in-flight', [text('Unfinished')])]
+  assert.deepEqual(completedReply(events, 'selected'), { markdown: 'Visible answer', refs: [attachment] })
+  for (const id of ['in-flight', 'missing']) {
+    assert.throws(() => completedReply(events, id), /not a completed message/)
+  }
+  for (const reason of ['aborted', 'blocked', 'error']) {
+    assert.throws(() => completedReply([...messages, end(1, reason)], 'selected'), /not a completed message/)
+  }
+  assert.throws(() => completedReply([chosen, end(1, 'completed')], 'selected'), /not a completed message/)
+})
+
 test('a reply can reuse earlier assistant images and excludes future, failed, and tool-only resources', () => {
   const supplied = asset('source')
   const first = asset('old-assistant')
@@ -54,7 +69,9 @@ test('a fork retains completed IDs and excludes its synthetically closed open ta
     start(3), reply(3, 'regenerated', [text('Replacement')]), end(3, 'completed'),
   ]
   assert.equal(completedReply(parent, 'parent-only').markdown, 'Original')
-  assert.deepEqual(completedReply(child, 'retained'), completedReply(parent, 'retained'))
+  for (const events of [parent, child]) {
+    assert.deepEqual(completedReply(events, 'retained'), { markdown: '![Image](dsh-attachment:before-cut)', refs: [old] })
+  }
   assert.deepEqual(completedReply(child, 'regenerated'), { markdown: 'Replacement', refs: [old] })
   assert.deepEqual(visibleAttachments(child), [{ type: 'image', attachment: old }])
   for (const id of ['cut', 'parent-only']) assert.throws(() => completedReply(child, id))
