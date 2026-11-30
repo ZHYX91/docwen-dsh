@@ -57,6 +57,7 @@ export class UnconfirmedExit extends Error {
 }
 
 const MAX_FRAME = 16 * 1024 * 1024
+const FRAME_LIMIT_MESSAGE = 'The DocWen Machine message exceeds the 16 MiB limit.'
 const MAX_HEADER = 64
 // Preserve a leading BOM so JSON.parse rejects it as required by Machine v2.
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -75,8 +76,9 @@ async function* messages(stream: Readable): AsyncGenerator<Json> {
         header[used++] = chunk[offset++]
         if (used < END.length || !header.subarray(used - END.length, used).equals(END)) continue
         const match = /^Content-Length: ([1-9][0-9]*)$/.exec(header.subarray(0, used - END.length).toString('latin1'))
-        const length = Number(match?.[1])
-        if (!Number.isSafeInteger(length) || length > MAX_FRAME) throw new Error('Invalid Machine frame length.')
+        if (!match) throw new Error('Invalid Machine frame header.')
+        const length = Number(match[1])
+        if (length > MAX_FRAME) throw new Error(FRAME_LIMIT_MESSAGE)
         body = Buffer.allocUnsafe(length)
         used = 0
       }
@@ -98,7 +100,7 @@ async function* messages(stream: Readable): AsyncGenerator<Json> {
 function write(stream: Writable, message: Json): void {
   if (!stream.writable || stream.destroyed) throw new Error('DocWen closed its input.')
   const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }))
-  if (body.length > MAX_FRAME) throw new Error('The request exceeds the Machine frame limit.')
+  if (body.length > MAX_FRAME) throw new Error(FRAME_LIMIT_MESSAGE)
   stream.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body]))
 }
 
