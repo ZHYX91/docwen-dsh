@@ -46,7 +46,7 @@ export interface ManagedProcess {
 
 export class UnconfirmedExit extends Error {
   constructor(private readonly child: ManagedProcess) {
-    super('DocWen process cleanup could not be confirmed. Its private staging directory was retained.')
+    super('DocWen process cleanup could not be confirmed.')
   }
 
   async confirm(): Promise<boolean> {
@@ -57,7 +57,10 @@ export class UnconfirmedExit extends Error {
 }
 
 const MAX_FRAME = 16 * 1024 * 1024
-const MAX_HEADER = 1024
+const FRAME_LIMIT_MESSAGE = 'The DocWen Machine message exceeds the 16 MiB limit.'
+const MAX_HEADER = 64
+// Preserve a leading BOM so JSON.parse rejects it as required by Machine v2.
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const END = Buffer.from('\r\n\r\n')
 
 async function* messages(stream: Readable): AsyncGenerator<Json> {
@@ -72,9 +75,10 @@ async function* messages(stream: Readable): AsyncGenerator<Json> {
         if (used === MAX_HEADER) throw new Error('Invalid Machine frame header.')
         header[used++] = chunk[offset++]
         if (used < END.length || !header.subarray(used - END.length, used).equals(END)) continue
-        const match = /^Content-Length: ([1-9][0-9]*)$/i.exec(header.subarray(0, used - END.length).toString('latin1'))
-        const length = Number(match?.[1])
-        if (!Number.isSafeInteger(length) || length > MAX_FRAME) throw new Error('Invalid Machine frame length.')
+        const match = /^Content-Length: ([1-9][0-9]*)$/.exec(header.subarray(0, used - END.length).toString('latin1'))
+        if (!match) throw new Error('Invalid Machine frame header.')
+        const length = Number(match[1])
+        if (length > MAX_FRAME) throw new Error(FRAME_LIMIT_MESSAGE)
         body = Buffer.allocUnsafe(length)
         used = 0
       }
@@ -83,7 +87,7 @@ async function* messages(stream: Readable): AsyncGenerator<Json> {
       offset += count
       used += count
       if (used !== body.length) continue
-      const message = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)))
+      const message = object(JSON.parse(UTF8_DECODER.decode(body)))
       if (message.jsonrpc !== '2.0') throw new Error('Invalid Machine message.')
       body = undefined
       used = 0
@@ -96,7 +100,7 @@ async function* messages(stream: Readable): AsyncGenerator<Json> {
 function write(stream: Writable, message: Json): void {
   if (!stream.writable || stream.destroyed) throw new Error('DocWen closed its input.')
   const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }))
-  if (body.length > MAX_FRAME) throw new Error('The request exceeds the Machine frame limit.')
+  if (body.length > MAX_FRAME) throw new Error(FRAME_LIMIT_MESSAGE)
   stream.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body]))
 }
 

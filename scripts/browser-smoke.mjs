@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { unzipSync, strFromU8 } from 'fflate'
-import { withInstalledHost } from './host-smoke.mjs'
+import { assertImportedImages, withInstalledHost } from './host-smoke.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
+const CORE_RESPONSE_TIMEOUT = 305000
 
 async function openFixture(page, sessionId) {
   const row = page.locator('[data-row-key="session:' + sessionId + '"]')
@@ -23,16 +24,18 @@ async function openPanel(page) {
   await page.getByLabel('Local files').waitFor({ state: 'visible' })
 }
 
+function isRun(request, sessionId) {
+  const url = new URL(request.url())
+  return request.method() === 'POST' && /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
+    && url.searchParams.get('action') === 'run' && url.searchParams.get('sessionId') === sessionId
+}
+
 async function runFromButton(page, sessionId, button) {
-  const matches = request => {
-    const url = new URL(request.url())
-    return request.method() === 'POST' && /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
-      && url.searchParams.get('action') === 'run' && url.searchParams.get('sessionId') === sessionId
-  }
+  const matches = request => isRun(request, sessionId)
   // The UI should dispatch promptly; Core gets its own five-minute task deadline.
   const [, response] = await Promise.all([
     page.waitForRequest(matches),
-    page.waitForResponse(response => matches(response.request()), { timeout: 305000 }),
+    page.waitForResponse(response => matches(response.request()), { timeout: CORE_RESPONSE_TIMEOUT }),
     button.click(),
   ])
   const result = await response.json()
@@ -99,15 +102,13 @@ async function checkBrowser(host) {
     const importId = await runFromButton(page, host.sessionId, page.getByRole('button', { name: 'Run', exact: true }))
     const primary = page.locator(':scope > a[download][href*="resultId=' + importId + '"]').filter({ hasText: /\.md$/i })
     const result = page.locator('li').filter({ has: primary }).first()
+    assert.ok(await result.evaluate(row => row.scrollWidth <= row.clientWidth + 1),
+      'The saved logical path and result controls must fit the session panel')
     await result.getByRole('button', { name: 'Open result' }).click()
     const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }))
     const mdPath = Object.keys(archive).find(p => /\.md$/i.test(p))
     assert.ok(mdPath, 'Bundle is missing the Markdown')
-    const markdown = strFromU8(archive[mdPath])
-    const images = [...markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map(m => m[1])
-    assert.equal(new Set(images).size, 2, 'Both explicit image references must survive the round trip')
-    const base = mdPath.split('/').slice(0, -1)
-    for (const ref of images) assert.ok(archive[[...base, decodeURIComponent(ref)].join('/')], 'Missing bundled image: ' + ref)
+    assertImportedImages(archive, mdPath)
     console.log('Browser: DOCX import and ZIP download contain Markdown and both referenced images.')
 
     step = 'reopening the session and selecting a single section'
@@ -135,6 +136,7 @@ async function checkBrowser(host) {
     await page.getByRole('combobox', { name: /^Operation/ }).selectOption('convert.docx.to_markdown')
     const posts = []
     let reads = 0
+    let normalRequest
     const routePattern = url => /^\/api\/docwen-dsh(?:\/upload)?$/.test(url.pathname)
       && url.searchParams.get('sessionId') === host.sessionId
     const intercept = async route => {
@@ -151,6 +153,7 @@ async function checkBrowser(host) {
           assert.ok(durable.some(item => item.id === taskId))
           return route.abort('failed')
         }
+        if (posts.length === 2) normalRequest = route.request()
       }
       if (action === 'result' && url.searchParams.get('resultId') === posts[0]) {
         reads++
@@ -163,8 +166,18 @@ async function checkBrowser(host) {
     const normal = page.getByRole('listitem').filter({ hasText: /normal-reply\.docx · / })
     await page.route(routePattern, intercept)
     try {
-      await page.getByRole('button', { name: 'Run batch', exact: true }).click()
+      const matches = request => isRun(request, host.sessionId)
+      const [first] = await Promise.all([
+        page.waitForRequest(matches),
+        page.getByRole('button', { name: 'Run batch', exact: true }).click(),
+      ])
+      // The host may still be converting. Start each UI assertion after its network outcome.
+      assert.equal(await first.response(), null, 'The first run response must be dropped')
       await lost.getByText(/Result not confirmed/).waitFor()
+      const second = normalRequest ?? await page.waitForRequest(matches)
+      const response = second.existingResponse() ?? await page.waitForResponse(
+        response => response.request() === second, { timeout: CORE_RESPONSE_TIMEOUT })
+      assert.ok(response.ok(), 'The other batch row must receive its result')
       await normal.getByText(/Completed/).waitFor()
       await page.getByRole('button', { name: 'Check and retry unfinished items', exact: true }).click()
       await lost.getByText(/Completed/).waitFor()

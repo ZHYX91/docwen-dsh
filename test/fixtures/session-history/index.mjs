@@ -82,6 +82,8 @@ export function apply(ctx) {
         '',
         'The historic reply includes two pictures.',
         '',
+        'Pairing witness （',
+        '',
         '![Session](dsh-attachment:' + attachment.attachmentId + ')',
         '',
         '![Workspace](figure.png)',

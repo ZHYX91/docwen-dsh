@@ -2,34 +2,36 @@
 
 [简体中文](README.zh-CN.md)
 
-Export completed conversation replies, bring selected document sections into a draft, and run a local DocWen installation from Harness Web. The plugin uses Machine v2 and saves verified Artifact Bundle v3 results in the conversation that requested them.
+Export completed conversation replies, bring selected document sections into a draft, and run a local DocWen installation from Harness Web. Return to the same conversation to download the finished files.
 
 ## Install
 
 The DSH plugin installer calls `pnpm`. Keep it on the same PATH as the host. The DSH source tree for this release pins `pnpm@11.28.5`.
 
-Use DeepSeek Harness Web `0.2.3-alpha.2` and a local DocWen Machine v2 CLI (development baseline `0.23.2`). The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
+DocWen DSH `0.1.1` supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
 
-For the public preview, download `zhyx91-docwen-dsh-0.1.0.tgz` and `SHA256SUMS` from the [GitHub release](https://github.com/ZHYX91/docwen-dsh/releases/tag/0.1.0), verify the checksum, and install the archive with the last two commands below. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
+For the 0.1.1 public preview, choose that version on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases), download `zhyx91-docwen-dsh-0.1.1.tgz` and `SHA256SUMS`, and verify the checksum. The earlier 0.1.0 archive supports Harness Web `0.2.3-alpha.2` only. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
 
-From the plugin source checkout, with a supported Node version (`^24.22.3 || >=26.13.1`):
+From the directory where you downloaded the archive, run:
 
 ```sh
-npm ci
-npm run check
-npm test
-npm pack
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
 dsh web
 ```
 
-The tarball includes the built host, browser client and bundled dependency notices. With Git access, you can also install an exact commit using `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA`. Review the commit and allow only the install-time build key printed by DSH in that profile's `pnpm-workspace.yaml`.
+The default executable is `DocWenCLI.exe` on Windows and `DocWenCLI` on other systems. In Harness, run `/docwen capabilities` to see which operations this computer can perform.
 
-## Conversation workflows
+## Export your first reply to Word
 
-* Open **Export Word** under a completed assistant reply. Preview the original visible Markdown, select a Word template and choose the proofreading rules. To export several replies in one Word document, select the replies and order them in the **DocWen** session panel. Reasoning, incomplete responses and tool calls are excluded. Referenced session images and workspace raster files are embedded. A missing image stops the export.
-* In the panel, select a DOCX from your computer, workspace, attachments or a previous result and convert it to Markdown. Download the whole result as a ZIP to retain relative image links. Open a section, review it and choose **Add section to draft**. You control when to send that draft.
-* Reopen the session panel to access earlier results, download an individual file or the complete group, or remove a saved result. A completed output stays readable when the originating model turn ends. Uploading and processing a document does not send its content to a model.
+1. Open a completed assistant reply and choose **Export Word…**. Expand **Source Markdown and referenced images** to check what will be exported. Reasoning, tool calls and unfinished replies are excluded.
+2. Choose a template and any proofreading rules, then select **Export Word**. Referenced session images and workspace raster files are embedded. If an image is missing, restore it before exporting again.
+3. When **Completed** appears, select the filename beside it to download the Word document. After closing the dialog, you can find it again under **Saved results** in this conversation’s **DocWen** panel, without starting another model turn.
+
+## Combine replies or import a document
+
+- To combine several replies in one Word document, open each reply’s export dialog and select **Include in combined export in the DocWen panel**. Order and export them in the **DocWen** panel.
+- To import Word as Markdown, select a DOCX from your computer, workspace, attachments or a previous result in the panel. Choose **Download all files (ZIP)** and extract the archive so the Markdown can find its images. You can also preview a section and choose **Add section to draft**. This adds the section’s Markdown text only. Find any exported image files in the ZIP. Importing a file doesn’t automatically send its text to the model; you decide when to send the draft.
+- Under **Saved results**, you can download an individual file or the whole group, or remove a result.
 
 The workbench initially selects separate image files and standard Markdown image links for Word imports when Core offers those options. You can change either setting before importing.
 
@@ -44,7 +46,7 @@ Choose files first. The panel offers compatible operations reported by the insta
 | Render, OCR and optimize | PDF page images, OCR on supported inputs, and document-to-Markdown optimization routes advertised by Core |
 | Merge and split | Ordered PDF merge, spreadsheet merge, images to TIFF, PDF page splits and specified page partitions |
 
-For a single-input operation, selecting several files creates a batch. Successes remain available if another row fails. Retry failed rows from the same panel. Multi-input operations receive files in the displayed order as one task. Mixed PDF/OFD/XPS merging uses a compatible native merge if available; otherwise it requires an advertised PDF conversion for every non-PDF input and a PDF merge. The baseline Core does not advertise the OFD/XPS-to-PDF steps. Private intermediate PDFs are never delivered. A failed or cancelled prerequisite stops the task.
+For a single-input operation, selecting several files creates a batch. Successes remain available if another row fails. Retry failed rows from the same panel. Multi-input operations receive files in the displayed order as one task. Mixed PDF/OFD/XPS merging uses a compatible native merge if available; otherwise it requires an advertised PDF conversion for every non-PDF input and a PDF merge. Check `/docwen capabilities` for the routes offered by your installation. Private intermediate PDFs are never delivered. A failed or cancelled prerequisite stops the task.
 
 ## Commands and model tools
 
@@ -68,7 +70,18 @@ One active document task per session, up to four across the host. Each task has 
 
 Session workspace files use the Harness file service. The plugin verifies their resolved workspace identity before use. Session attachments are resolved from trusted Harness references. File identities, sizes and SHA-256 hashes are checked when saving results and again before delivery. The published file list and the ZIP preserve the Bundle's logical paths.
 
-## Verifying an installed package
+## Build and verify from source
+
+In the plugin source checkout, use a supported Node version (`^24.22.3 || >=26.13.1`) and run:
+
+```sh
+npm ci
+npm run check
+npm test
+npm pack
+```
+
+The resulting archive includes the host, browser client and bundled dependency notices. Install it using the commands above. To install a reviewed commit directly, use `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` and allow only the install-time build key printed by DSH in that profile’s `pnpm-workspace.yaml`.
 
 After `npm ci`, set `DSH_BIN` to the installed `@deepseek-ai/dsh/lib/bin.js` and `DOCWEN_DSH_EXECUTABLE` to the absolute path of the Core CLI. Run `node scripts/host-smoke.mjs`. It packs the plugin, installs it into a temporary Web profile, and checks a completed reply, two distinct image sources, Word and Markdown downloads, a fork, session isolation, cancellation, the slash command and native tool delivery. The fixture supplies the historical turn. An online model account is unnecessary.
 

@@ -1,6 +1,6 @@
 {
   "name": "@zhyx91/docwen-dsh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -30,7 +30,7 @@
     "README.zh-CN.md"
   ],
   "engines": {
-    "dsh": "0.2.3-alpha.2",
+    "dsh": "0.2.3-alpha.2 || 0.2.3-alpha.3",
     "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {
@@ -48,12 +48,13 @@
     "prepare": "node scripts/build.mjs"
   },
   "devDependencies": {
-    "@fastify/busboy": "3.2.1",
+    "@fastify/busboy": "3.2.6",
     "@types/node": "24.19.3",
     "@types/react": "18.3.32",
     "esbuild": "0.28.2",
     "fflate": "0.8.3",
     "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-to-string": "4.0.0",
     "typescript": "7.0.2"
   }
 }

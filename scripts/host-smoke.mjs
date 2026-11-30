@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { unzipSync, strFromU8 } from 'fflate'
+import { fromMarkdown } from 'mdast-util-from-markdown'
 
 const exec = promisify(execFile)
 const project = fileURLToPath(new URL('..', import.meta.url))
@@ -172,7 +173,8 @@ export async function withInstalledHost(options, callback) {
     }
     await exec(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', tarball, fixture], {
       cwd: workspace,
-      env,
+      // Adding or removing another profile's hardlink changes ctime and triggers DSH client HMR.
+      env: { ...env, pnpm_config_package_import_method: 'copy' },
       timeout: 180000,
     })
     host = await boot(bin, workspace, env)
@@ -256,6 +258,23 @@ export async function withInstalledHost(options, callback) {
       await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 })
     }
   }
+}
+
+// Inspect what a Markdown reader can open after extracting this two-image fixture.
+export function assertImportedImages(archive, markdownPath) {
+  assert.ok(Object.hasOwn(archive, markdownPath), 'The archive must contain the imported Markdown.')
+  const linked = new Set()
+  function visit(node) {
+    if (node.type === 'image') {
+      const target = path.posix.join(path.posix.dirname(markdownPath), decodeURIComponent(node.url))
+      assert.ok(Object.hasOwn(archive, target), 'Missing bundled image: ' + target)
+      linked.add(target)
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(fromMarkdown(strFromU8(archive[markdownPath])))
+  assert.equal(linked.size, 2, 'The imported Markdown must link to both fixture images.')
+  return linked
 }
 
 async function cancelPendingUpload(request, uri) {
@@ -375,20 +394,23 @@ async function verifyHost({
       }),
     )
   ).json()
-  assert.ok(imported.files.filter((file) => file.media.startsWith('image/')).length === 2)
   const url = (action, fields = {}) => uri(action, { resultId: imported.id, ...fields })
   const sections = await (await checked(await request(url('sections')))).json()
   assert.ok(sections.some((section) => section.markdown.includes('second section')))
   const group = unzipSync(new Uint8Array(await (await checked(await request(url('archive')))).arrayBuffer()))
   for (const file of imported.files) assert.ok(Object.hasOwn(group, file.path))
-  const markdown = strFromU8(group[imported.files.find((it) => it.id === imported.primary).path])
-  for (const image of imported.files.filter((it) => it.media.startsWith('image/')))
-    assert.ok(markdown.includes(path.posix.basename(image.path)))
+  const linked = assertImportedImages(group, imported.files.find((it) => it.id === imported.primary).path)
+  assert.deepEqual(linked, new Set(imported.files.filter(file => file.media.startsWith('image/')).map(file => file.path)))
   const { results: reopened } = await (await checked(await request(uri('list')))).json()
   assert.ok(reopened.some((item) => item.id === imported.id))
   assert.ok(reopened.some((item) => item.id === exported.id))
   const proofread = catalog.capabilities.find((cap) => cap.capability_id === 'validate.docx')
-  if (proofread && ['available', 'limited'].includes(proofread.availability)) {
+  const canProofread = proofread && ['available', 'limited'].includes(proofread.availability)
+  if (process.env.DOCWEN_DSH_EXPECT_PROOFREAD !== undefined) {
+    assert.equal(canProofread ? 'available' : 'unavailable', process.env.DOCWEN_DSH_EXPECT_PROOFREAD,
+      'The installed host must advertise the proofreading capability expected from the pinned Core release.')
+  }
+  if (canProofread) {
     const source = { kind: 'workspace', path: path.basename(docxPath) }
     const intent = {
       action: 'process',
@@ -410,9 +432,16 @@ async function verifyHost({
     const copy = unzipSync(
       new Uint8Array(await (await checked(await request(uri('file', { resultId: proof.id })))).arrayBuffer()),
     )
-    assert.match(strFromU8(copy['word/document.xml']), /historic reply/u)
+    const original = unzipSync(docx)
+    assert.ok(!original['word/comments.xml'], 'The input fixture must start without review comments.')
+    const document = strFromU8(copy['word/document.xml'])
+    assert.match(document, /historic reply/u)
+    assert.match(document, /Pairing witness/u)
+    assert.ok(copy['word/comments.xml'], 'The reviewed copy must contain a Word comment for the unmatched parenthesis.')
+    assert.ok(strFromU8(copy['word/comments.xml']).includes('（'), 'The comment must describe the fixture issue.')
+    assert.match(document, /<(?:[\w.-]+:)?commentReference(?=[\s/>])/u, 'A comment must be anchored in the delivered document.')
     assert.deepEqual(await readFile(docxPath), docx)
-    console.log('Discovered validate.docx returned one DOCX copy and preserved the workspace source.')
+    console.log('validate.docx returned a Word comment for the unmatched parenthesis and preserved the original.')
   } else {
     console.log('This Core does not advertise runnable validate.docx.')
   }
