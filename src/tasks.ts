@@ -93,10 +93,10 @@ function attachmentName(item: Admitted): string {
 
 export class DocumentTasks {
   private running = new Map<string, Operation>()
-  private awaitingExit = new Map<string, { id: string; error: UnconfirmedExit; work: string }>()
+  private awaitingExit = new Set<{ session: string; id: string; error: UnconfirmedExit; work?: string }>()
   private closing = new AbortController()
   private catalogs = new Map<string, { at: number; value: MachineCatalog }>()
-  private probes = new Set<Promise<MachineCatalog>>()
+  private probes = new Map<Promise<MachineCatalog>, { session: string; control: AbortController }>()
   constructor(
     readonly ports: TaskPorts,
     readonly store: ResultStore,
@@ -126,18 +126,36 @@ export class DocumentTasks {
     })
   }
   async catalog(id: string, caller: AbortSignal) {
-    const signal = AbortSignal.any([caller, this.closing.signal, AbortSignal.timeout(60_000)])
-    await this.scope(id, signal)
+    const control = new AbortController()
+    const signal = AbortSignal.any([caller, control.signal, this.closing.signal, AbortSignal.timeout(60_000)])
+    signal.throwIfAborted()
     if (this.probes.size >= 4) throw new Busy('DocWen is checking other installations. Try again shortly.')
-    const probe = (async () =>
-      discoverMachine(await this.child(await this.store.root(id, true), signal), signal))()
-    this.probes.add(probe)
+    const probe = this.probeCatalog(id, signal)
+    this.probes.set(probe, { session: id, control })
     try {
-      const value = await probe
-      this.remember(id, value)
-      return withLayoutMerge(value)
+      return await probe
     } finally {
       this.probes.delete(probe)
+    }
+  }
+
+  private async probeCatalog(id: string, signal: AbortSignal) {
+    await this.scope(id, signal)
+    if (this.awaitingExit.size) await this.confirmExits()
+    signal.throwIfAborted()
+    const pending = this.pendingFor(id)
+    if (pending) throw pending.error
+    // This probe already owns one slot, including while its session scope is being checked.
+    if (this.probes.size + this.awaitingExit.size > 4)
+      throw new Busy('DocWen is checking other installations. Try again shortly.')
+    try {
+      const value = await discoverMachine(await this.child(await this.store.root(id, true), signal), signal)
+      this.remember(id, value)
+      return withLayoutMerge(value)
+    } catch (error) {
+      // A catalog probe has no private task staging to remove.
+      if (error instanceof UnconfirmedExit) this.awaitingExit.add({ session: id, id: randomUUID(), error })
+      throw error
     }
   }
   private remember(id: string, value: MachineCatalog) {
@@ -172,16 +190,19 @@ export class DocumentTasks {
       }
     })
   }
-  private async confirmExit(id: string) {
-    const pending = this.awaitingExit.get(id)
-    if (pending && await pending.error.confirm() && this.awaitingExit.get(id) === pending) {
-      this.awaitingExit.delete(id)
-      await rm(pending.work, { recursive: true, force: true }).catch(() => undefined)
-    }
+  private pendingFor(session: string) {
+    return [...this.awaitingExit].find(pending => pending.session === session)
+  }
+  private async confirmExits(session?: string) {
+    await Promise.all([...this.awaitingExit].map(async pending => {
+      if (session !== undefined && pending.session !== session) return
+      if (await pending.error.confirm() && this.awaitingExit.delete(pending) && pending.work)
+        await rm(pending.work, { recursive: true, force: true }).catch(() => undefined)
+    }))
   }
   async active(id: string) {
-    await this.confirmExit(id)
-    const pending = this.awaitingExit.get(id)
+    await this.confirmExits(id)
+    const pending = this.pendingFor(id)
     if (pending) return { id: pending.id, phase: 'awaiting_exit' as const }
     const task = this.running.get(id)
     return task ? { id: task.id, progress: task.progress } : null
@@ -194,12 +215,17 @@ export class DocumentTasks {
   }
   closeSession(id: string) {
     this.catalogs.delete(id)
-    this.running.get(id)?.control.abort(new Error('The conversation was closed.'))
+    const reason = new Error('The conversation was closed.')
+    this.running.get(id)?.control.abort(reason)
+    for (const probe of this.probes.values()) {
+      if (probe.session === id) probe.control.abort(reason)
+    }
   }
   async dispose() {
     this.closing.abort(new Error('The DocWen plugin was stopped.'))
     await Promise.allSettled([...this.running.values()].map((t) => t.done))
-    await Promise.allSettled(this.probes)
+    await Promise.allSettled(this.probes.keys())
+    await this.confirmExits()
   }
   async delivery(id: string, resultId: string, signal: AbortSignal) {
     await this.scope(id, signal)
@@ -239,11 +265,10 @@ export class DocumentTasks {
     admitted: readonly Admitted[] = [],
   ): Promise<Result> {
     if (!sessionKey.test(id) || !uuid.test(taskId)) throw new Error('Invalid document task identity.')
-    if (this.awaitingExit.has(id) || this.running.size + this.awaitingExit.size >= 4)
-      await Promise.all([...this.awaitingExit.keys()].map(session => this.confirmExit(session)))
+    if (this.awaitingExit.size) await this.confirmExits()
     caller.throwIfAborted()
     this.closing.signal.throwIfAborted()
-    const pending = this.awaitingExit.get(id)
+    const pending = this.pendingFor(id)
     if (pending) throw pending.error
     if (this.running.has(id)) throw new Busy('This conversation already has a running document task.')
     if (this.running.size + this.awaitingExit.size >= 4)
@@ -655,7 +680,7 @@ export class DocumentTasks {
     } catch (error) {
       if (error instanceof UnconfirmedExit) {
         clean = false
-        this.awaitingExit.set(id, { id: taskId, error, work })
+        this.awaitingExit.add({ session: id, id: taskId, error, work })
       }
       throw error
     } finally {

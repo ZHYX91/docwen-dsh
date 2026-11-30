@@ -46,7 +46,7 @@ export interface ManagedProcess {
 
 export class UnconfirmedExit extends Error {
   constructor(private readonly child: ManagedProcess) {
-    super('DocWen process cleanup could not be confirmed. Its private staging directory was retained.')
+    super('DocWen process cleanup could not be confirmed.')
   }
 
   async confirm(): Promise<boolean> {
