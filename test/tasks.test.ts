@@ -63,7 +63,9 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
   const planned: string[] = []
   let cancel = () => {}
   let exitConfirmed = mode !== 'awaiting-exit'
+  let launches = 0
   const process = () => {
+    launches++
     const stdin = new PassThrough(),
       stdout = new PassThrough()
     const done = new Promise<{ exitCode: number }>((resolve) =>
@@ -192,7 +194,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
   }
   const service = new DocumentTasks(ports, new ResultStore(root), 'docwen')
   cancel = () => service.closeSession('s')
-  return { service, planned, confirmExit: () => { exitConfirmed = true } }
+  return { service, planned, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
 }
 
 test('streams multipart files into the task directory under server-assigned paths', async () => {
@@ -261,6 +263,73 @@ test('holds a session until the original Core process is confirmed stopped', asy
     assert.equal(await service.active('s'), null)
     assert.equal((await run()).status, 422)
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a catalog probe keeps its process ownership until the original exit is confirmed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-probe-exit-'))
+  const { service, confirmExit, launches } = harness(root, 'awaiting-exit')
+  const signal = new AbortController().signal
+  try {
+    await assert.rejects(service.catalog('s', signal), /cleanup could not be confirmed/)
+    assert.equal(launches(), 1)
+    await assert.rejects(service.catalog('s', signal), /cleanup could not be confirmed/)
+    assert.equal(launches(), 1, 'retrying the probe must not create another child')
+    await assert.rejects(service.submit('s', randomUUID(), signal, async () => ({ intent: {} })), /cleanup could not be confirmed/)
+    assert.equal(launches(), 1, 'a second child must not start for a session with an unconfirmed exit')
+    assert.equal((await service.active('s'))?.phase, 'awaiting_exit')
+    for (const session of ['s2', 's3', 's4']) {
+      await assert.rejects(service.catalog(session, signal), /cleanup could not be confirmed/)
+    }
+    await assert.rejects(service.catalog('s5', signal), /checking other installations/)
+    assert.equal(launches(), 4)
+    confirmExit()
+    assert.equal(await service.active('s'), null)
+    const catalog = await service.catalog('s', signal)
+    assert.equal(catalog.capabilities[0].capability_id, merge.capability_id)
+    assert.equal(launches(), 5)
+    assert.deepEqual(await readdir(await service.store.root('s')), [])
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('closing a live session aborts its catalog probe before the child is launched', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-close-probe-'))
+  const { service, launches } = harness(root, 'ok')
+  let started!: () => void
+  const resolving = new Promise<void>(resolve => { started = resolve })
+  service.ports.subprocess.resolveExecutable = async (_name, _cwd, signal) => {
+    started()
+    return new Promise<string>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  }
+  try {
+    const probe = service.catalog('s', AbortSignal.timeout(2000))
+    await resolving
+    service.closeSession('s')
+    await assert.rejects(probe, /conversation was closed/)
+    assert.equal(launches(), 0)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unloading removes private task staging if its previously uncertain exit is now confirmed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-final-exit-'))
+  const { service, confirmExit } = harness(root, 'awaiting-exit')
+  try {
+    await assert.rejects(service.submit('s', randomUUID(), new AbortController().signal, async () =>
+      ({ intent: { action: 'process', capabilityId: merge.capability_id } })), /cleanup could not be confirmed/)
+    const storage = await service.store.root('s')
+    assert.equal((await readdir(storage)).length, 1)
+    confirmExit()
+    await service.dispose()
+    assert.deepEqual(await readdir(storage), [])
+  } finally {
+    await service.dispose()
     await rm(root, { recursive: true, force: true })
   }
 })
