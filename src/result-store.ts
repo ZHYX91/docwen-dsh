@@ -117,7 +117,7 @@ export class ResultStore {
     }
     signal.throwIfAborted()
     keys.sort(newestFirst)
-    if (keys.length > PAGE_SIZE && ids.length <= MAX_INDEX_KEYS &&
+    if (keys.length === ids.length && keys.length > PAGE_SIZE && ids.length <= MAX_INDEX_KEYS &&
         await directoryGeneration(root) === generation && this.revision === revision) {
       this.indexes.delete(root)
       this.indexes.set(root, { generation, keys, ids: new Set(ids) })

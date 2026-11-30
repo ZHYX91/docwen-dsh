@@ -29,12 +29,20 @@ test('browsing an unchanged history reads metadata only for the page being opene
     }
     const ids: string[] = []
     for (let i = 0; i < 96; i++) ids.push(await add(store, 1700000000 + i))
+    // Two independent hosts may publish and remove within the same filesystem timestamp tick.
+    const diskStat = fs.lstat
+    const stat = t.mock.method(fs, 'lstat', async (...args: Parameters<typeof fs.lstat>) => {
+      const result = await diskStat(...args)
+      if (args[0] === root && 'ctimeNs' in result) Object.assign(result, { ctimeNs: 1n, mtimeNs: 1n })
+      return result
+    })
+    const read = t.mock.method(fs, 'readdir')
+    syncBuiltinESMExports()
     const first = await store.list('s', signal)
     assert.deepEqual(first.results.map(r => r.id), ids.slice(-24).reverse())
 
-    const stat = t.mock.method(fs, 'lstat')
-    const read = t.mock.method(fs, 'readdir')
-    syncBuiltinESMExports()
+    stat.mock.resetCalls()
+    read.mock.resetCalls()
     const second = await store.list('s', signal, first.next)
     const opened = new Set(second.results.map(r => path.join(root, r.id)))
     assert.deepEqual(second.results.map(r => r.id), ids.slice(-48, -24).reverse())
@@ -44,6 +52,8 @@ test('browsing an unchanged history reads metadata only for the page being opene
 
     await other.remove('s', ids[47])
     const id = await add(other, 1700000100)
+    const continued = await store.list('s', signal, second.next)
+    assert.deepEqual(continued.results.map(r => r.id), ids.slice(23, 47).reverse())
     const refreshed = await store.list('s', signal)
     assert.equal(refreshed.results[0].id, id)
     const third = await store.list('s', signal, second.next)
