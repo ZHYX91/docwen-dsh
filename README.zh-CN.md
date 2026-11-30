@@ -19,7 +19,7 @@ dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
 dsh web
 ```
 
-宿主默认在 PATH 中查找 Windows 的 `DocWenCLI.exe` 或其他系统的 `DocWenCLI`。如果安装的是名为 `docwen` 的命令，请在启动宿主前将 `DOCWEN_DSH_EXECUTABLE` 设为它的绝对路径。在 Harness 中运行 `/docwen capabilities`，可查看这台电脑实际能执行哪些操作。
+Windows 的默认程序名是 `DocWenCLI.exe`，其他系统是 `DocWenCLI`。在 Harness 中运行 `/docwen capabilities`，即可查看这台电脑能执行哪些操作。
 
 ## 第一次把回复导出为 Word
 

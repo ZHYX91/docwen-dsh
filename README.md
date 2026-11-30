@@ -19,7 +19,7 @@ dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
 dsh web
 ```
 
-The host looks on PATH for `DocWenCLI.exe` on Windows or `DocWenCLI` on other systems. If your installation provides a command named `docwen`, set `DOCWEN_DSH_EXECUTABLE` to its absolute path before starting the host. In Harness, run `/docwen capabilities` to see which operations this computer can perform.
+The default executable is `DocWenCLI.exe` on Windows and `DocWenCLI` on other systems. In Harness, run `/docwen capabilities` to see which operations this computer can perform.
 
 ## Export your first reply to Word
 
