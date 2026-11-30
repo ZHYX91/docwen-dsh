@@ -34,6 +34,30 @@ function peer(reply: (request: Json, send: (message: Json) => void) => void): Ma
   return { stdin, stdout, done, terminate: () => { stdin.end() }, waitForExit: async () => { await done; return true } }
 }
 
+test('accepts only the canonical Machine v2 header and BOM-free UTF-8 payload', async (t) => {
+  const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'ordinary rejection' } }))
+  const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), payload])
+  for (const [name, header, body, expected] of [
+    ['canonical rejection', 'Content-Length', payload, /ordinary rejection/],
+    ['lowercase header', 'content-length', payload, /Invalid Machine frame/],
+    ['overlong header', 'X'.repeat(65), payload, /Invalid Machine frame header/],
+    ['UTF-8 BOM', 'Content-Length', bom, SyntaxError],
+  ] as const) {
+    await t.test(name, async () => {
+      const stdin = new PassThrough(), stdout = new PassThrough()
+      const done = new Promise<{ exitCode: number }>(resolve => {
+        stdin.once('end', () => { stdout.end(); resolve({ exitCode: 0 }) })
+      })
+      stdin.once('data', () => {
+        stdout.write(Buffer.from(`${header}: ${body.length}\r\n\r\n`))
+        stdout.write(body)
+      })
+      const child = { stdin, stdout, done, terminate: () => stdin.end(), waitForExit: async () => { await done; return true } }
+      await assert.rejects(discoverMachine(child, signal), expected)
+    })
+  }
+})
+
 test('discovers all resource catalogs through a negotiated session', async () => {
   const seen: string[] = []
   const catalog = await discoverMachine(peer(({ id, method, params }, send) => {
