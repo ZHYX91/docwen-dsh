@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import { toString as markdownText } from 'mdast-util-to-string'
 import type { Nodes } from 'mdast'
 import { DOCX, MARKDOWN, object, objects, text, type Input } from './machine.js'
 
@@ -88,19 +89,24 @@ export function imageTargets(markdown: string): ImageTarget[] {
   })
 }
 
-export function sections(markdown: string): { title: string; markdown: string }[] {
+export type DocumentSection = { markdown: string } & (
+  { title: string } | { label: 'entire' | 'introduction' | 'untitled' }
+)
+
+export function sections(markdown: string): DocumentSection[] {
   const headings = fromMarkdown(markdown).children.flatMap(node => {
     if (node.type !== 'heading' || node.position?.start.offset === undefined) return []
     const offset = node.position.start.offset
-    const title = node.children.map(child => 'value' in child ? child.value : '').join('').trim()
-    return [{ offset, title: title || 'Section' }]
+    const title = markdownText(node, { includeHtml: false }).trim()
+    return [{ offset, title }]
   })
-  if (!headings.length) return [{ title: 'Entire document', markdown }]
+  if (!headings.length) return [{ label: 'entire', markdown }]
   const intro = markdown.slice(0, headings[0].offset)
   return [
-    ...(intro.trim() ? [{ title: 'Introduction', markdown: intro }] : []),
+    ...(intro.trim() ? [{ label: 'introduction' as const, markdown: intro }] : []),
     ...headings.map((item, index) => ({
-      title: item.title, markdown: markdown.slice(item.offset, headings[index + 1]?.offset),
+      ...(item.title ? { title: item.title } : { label: 'untitled' as const }),
+      markdown: markdown.slice(item.offset, headings[index + 1]?.offset),
     })),
   ]
 }

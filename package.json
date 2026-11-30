@@ -54,6 +54,7 @@
     "esbuild": "0.28.2",
     "fflate": "0.8.3",
     "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-to-string": "4.0.0",
     "typescript": "7.0.2"
   }
 }
