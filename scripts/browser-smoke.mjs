@@ -151,6 +151,8 @@ async function checkBrowser(host) {
       assert.equal(await workspacePath.inputValue(), 'unfinished/待处理.md', 'A presentation change must retain unfinished path input')
       await assertPanelFieldsFit(page)
       await capture(page, 'narrow-file-workbench')
+      await page.getByRole('combobox', { name: /^Operation/ }).scrollIntoViewIfNeeded()
+      await capture(page, 'narrow-file-operation')
     } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
     await openPanel(page)
     assert.equal(await page.getByRole('combobox', { name: /^Operation/ }).inputValue(), 'convert.docx.to_markdown')
@@ -181,6 +183,7 @@ async function checkBrowser(host) {
     assert.match(await preview.textContent(), /second section/i)
     assert.doesNotMatch(await preview.textContent(), /historic reply/i)
     assert.doesNotMatch(await editor.innerText(), /second section/i)
+    await preview.scrollIntoViewIfNeeded()
     await capture(page, 'selected-section')
     try {
       await page.setViewportSize({ width: 900, height: 780 })
@@ -192,6 +195,7 @@ async function checkBrowser(host) {
       await assertPanelFieldsFit(page)
       assert.ok(await result.evaluate(row => row.clientWidth > 0 && row.scrollWidth <= row.clientWidth + 1),
         'The reopened result controls must fit the narrower session panel')
+      await preview.scrollIntoViewIfNeeded()
       await capture(page, 'narrow-selected-section')
     } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
     await preview.waitFor({ state: 'visible' })
