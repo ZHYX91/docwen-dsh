@@ -2,8 +2,9 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, 
 import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { OptionFields } from './client-options.js'
-import { SessionBinding } from './client-session.js'
+import { closedResult, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
+import { ClientStyles } from './client-styles.js'
 
 export const name = 'docwen-dsh-client'
 export const inject = ['slots', 'locale']
@@ -33,10 +34,11 @@ function useText(locale: Locale): Text {
 }
 function useBinding(binding: SessionBinding) { return useSyncExternalStore(binding.subscribe, binding.snapshot) }
 const previewStyle = { maxHeight: '14rem', overflow: 'auto', whiteSpace: 'pre-wrap' } as const
-function ExportForm({ binding, catalog, replies, t }: { binding: SessionBinding; catalog: Catalog; replies: Reply[]; t: Text }) {
+function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { binding: SessionBinding; catalog: Catalog; replies: Reply[]; t: Text; scope?: string }) {
   const cap = catalog.capabilities.find(c => c.capability_id === EXPORT && available(c))
-  const [options, setOptions] = useState<Options>(() => cap?.options_schema.properties?.proofread ? { proofread: {} } : {})
   const state = useBinding(binding)
+  const options = state.exportOptions[scope] ?? (cap?.options_schema.properties?.proofread ? { proofread: {} } : {})
+  const setOptions = (options: Options) => binding.updateExportOptions(scope, options)
   if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前 DocWen 未提供 Markdown 转 Word。')}</p>
   return <form onSubmit={e => {
     e.preventDefault()
@@ -87,7 +89,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
       dialog.current?.showModal()
       setOpen(true)
     }}>{t('Export Word…','导出 Word…')}</button>
-    <dialog ref={dialog} aria-labelledby={dialogTitle} onClose={event => setOpen(event.currentTarget.open)}
+    <dialog ref={dialog} className="docwen-dsh" aria-labelledby={dialogTitle} onClose={event => setOpen(event.currentTarget.open)}
       style={{ boxSizing: 'border-box', width: 'min(36rem, calc(100vw - 2rem))',
         maxHeight: 'calc(100dvh - 2rem)', overflow: 'auto', margin: 'auto', overflowWrap: 'anywhere' }}>
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
@@ -95,6 +97,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
         <button type="button" onClick={() => dialog.current?.close()}>{t('Close','关闭')}</button>
       </header>
       {open && <>
+        <ClientStyles/>
         {error && <p role="alert">{error}</p>}
         {preview && <>
           <details><summary>{t('Source Markdown and referenced images','源 Markdown 和引用图片')}</summary>
@@ -103,7 +106,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
           </details>
           <label><input type="checkbox" checked={selected} onChange={() => binding.toggle(reply)}/>
             {t('Include in combined export in the DocWen panel', '加入 DocWen 会话面板的合编列表')}</label>
-          {state.catalog && <ExportForm binding={binding} catalog={state.catalog} replies={[reply]} t={t}/>}
+          {state.catalog && <ExportForm binding={binding} catalog={state.catalog} replies={[reply]} scope={'reply:' + messageId} t={t}/>}
         </>}
         {!preview && !error && <p role="status">{t('Loading reply…','正在读取回复…')}</p>}
         {state.error && <p role="alert">{state.error}</p>}
@@ -125,11 +128,10 @@ function Download({ binding, result, file }: { binding: SessionBinding; result: 
 const sectionLabels = {
   entire: ['Entire document', '全文'], introduction: ['Introduction', '引言'], untitled: ['Untitled section', '无标题章节'],
 } satisfies Record<string, [string, string]>
-function DocumentSections({ binding, result, inputActions, t }: {
-  binding: SessionBinding; result: Result; inputActions?: Composer; t: Text
+function DocumentSections({ binding, result, inputActions, t, index, select }: {
+  binding: SessionBinding; result: Result; inputActions?: Composer; t: Text; index: number; select(index: number): void
 }) {
   const [sections, setSections] = useState<DocumentSection[]>([])
-  const [index, setIndex] = useState(0)
   const [feedback, setFeedback] = useState('')
   useEffect(() => {
     const ctrl = new AbortController()
@@ -141,7 +143,7 @@ function DocumentSections({ binding, result, inputActions, t }: {
   const section = sections[index]
   return <div>
     {section && <>
-      <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={index} onChange={e => { setIndex(Number(e.target.value)); setFeedback('') }}>
+      <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={index} onChange={e => { select(Number(e.target.value)); setFeedback('') }}>
         {sections.map((s,i) => <option key={i} value={i}>{'title' in s ? s.title : t(...sectionLabels[s.label])}</option>)}</select></label>
       <pre style={previewStyle}>{section.markdown}</pre>
       {inputActions && <button type="button" onClick={() => setFeedback(inputActions.insertQuote(section.markdown)
@@ -154,15 +156,14 @@ function DocumentSections({ binding, result, inputActions, t }: {
 function ResultRow({ binding, result, inputActions, t }: {
   binding: SessionBinding; result: Result; inputActions?: Composer; t: Text
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const { expanded, imageId, sectionIndex } = useBinding(binding).resultViews[result.id] ?? closedResult
   const [confirm, setConfirm] = useState(false)
   const primary = result.files.find(f => f.id === result.primary)
-  const [imageId, setImageId] = useState('')
   const images = result.files.filter(f => ['image/png','image/jpeg','image/gif','image/webp','image/bmp'].includes(f.media))
   const image = images.find(f => f.id === imageId)
   return <li>
     {primary ? <><Download binding={binding} result={result} file={primary}/>{' '}
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{t('Open result','打开结果')}</button></>
+      <button type="button" aria-expanded={expanded} onClick={() => binding.updateResultView(result.id, { expanded: !expanded })}>{t('Open result','打开结果')}</button></>
       : <span>{t('This saved result is incomplete. You can remove it.', '此结果不完整，无法打开，可以删除。')}</span>}{' '}
     <button type="button" onClick={() => setConfirm(!confirm)}>{t('Delete…','删除…')}</button>
     {confirm && <p>{t('Delete this saved result and its files?', '删除这份结果及其全部文件？')}{' '}
@@ -172,8 +173,10 @@ function ResultRow({ binding, result, inputActions, t }: {
       <p>{result.label} · <time dateTime={result.created}>{new Date(result.created).toLocaleString()}</time></p>
       <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
       {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}><Download binding={binding} result={result} file={f}/></li>)}</ul>}
-      {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}/>}
-      {images.length > 0 && <label>{t('Preview image', '预览图片')} <select aria-label={t('Preview image', '预览图片')} value={imageId} onChange={e => setImageId(e.target.value)}>
+      {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}
+        index={sectionIndex} select={sectionIndex => binding.updateResultView(result.id, { sectionIndex })}/>}
+      {images.length > 0 && <label>{t('Preview image', '预览图片')} <select aria-label={t('Preview image', '预览图片')} value={imageId}
+        onChange={e => binding.updateResultView(result.id, { imageId: e.target.value })}>
         <option value="">{t('Choose an image…', '选择图片…')}</option>
         {images.map(f => <option key={f.id} value={f.id}>{f.path}</option>)}
       </select></label>}
@@ -192,7 +195,9 @@ function Panel({ binding, locale, inputActions }: View) {
   const busy = state.running || !!state.active
   useEffect(() => {
     const ctrl = new AbortController()
-    void binding.refreshResults(ctrl.signal)
+    // A presentation remount must not discard pages already opened by the reader.
+    // Explicit Refresh and task completion still read the current server results.
+    if (!binding.snapshot().results.length) void binding.refreshResults(ctrl.signal)
     void binding.refreshCatalog()
     void binding.refreshAttachments(ctrl.signal)
     let timer: ReturnType<typeof setTimeout>
@@ -205,7 +210,8 @@ function Panel({ binding, locale, inputActions }: View) {
   }, [binding])
   const p = state.active?.progress
   const percent = typeof p === 'number' ? p : p?.total ? Math.round(100 * (p.completed ?? 0) / p.total) : undefined
-  return <div>
+  return <div className="docwen-dsh" data-docwen-panel="">
+    <ClientStyles/>
     {state.error && <p role="alert">{state.error}</p>}
     <button type="button" onClick={() => {
       void binding.refreshCatalog(true); void binding.refreshResults(); void binding.refreshAttachments(AbortSignal.timeout(15000))

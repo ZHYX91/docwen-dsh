@@ -1,12 +1,25 @@
 // Optional installed-release UI test. Install Playwright and a Chromium browser in the test environment.
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import path from 'node:path'
 import { createRequire } from 'node:module'
 import { unzipSync, strFromU8 } from 'fflate'
 import { assertImportedImages, withInstalledHost } from './host-smoke.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const CORE_RESPONSE_TIMEOUT = 305000
+const evidenceDirectory = process.env.DOCWEN_DSH_BROWSER_EVIDENCE
+const captures = []
+const artifacts = []
+
+async function capture(page, label) {
+  if (!evidenceDirectory) return
+  await mkdir(evidenceDirectory, { recursive: true })
+  await page.screenshot({ path: path.join(evidenceDirectory, label + '.png'), fullPage: false, animations: 'disabled' })
+  captures.push({ label, viewport: page.viewportSize(),
+    focus: await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName) })
+}
 
 async function openFixture(page, sessionId) {
   const row = page.locator('[data-row-key="session:' + sessionId + '"]')
@@ -22,6 +35,23 @@ async function openPanel(page) {
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
   await page.getByRole('heading', { name: 'DocWen', exact: true }).waitFor()
   await page.getByLabel('Local files').waitFor({ state: 'visible' })
+}
+
+async function assertPanelFieldsFit(page) {
+  const geometry = await page.getByLabel('Local files').evaluate(input => {
+    const fieldset = input.closest('fieldset')
+    const root = fieldset.parentElement
+    const bounds = root.getBoundingClientRect()
+    const clipped = [fieldset, ...fieldset.querySelectorAll('input, select, button')].flatMap(control => {
+      const rect = control.getBoundingClientRect()
+      return rect.width > 0 && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)
+        ? [{ tag: control.tagName, label: control.getAttribute('aria-label') ?? control.textContent.slice(0, 80), width: rect.width }]
+        : []
+    })
+    return { width: root.clientWidth, scrollWidth: root.scrollWidth, clipped }
+  })
+  assert.ok(geometry.width > 0 && geometry.scrollWidth <= geometry.width + 1 && geometry.clipped.length === 0,
+    'File controls must fit their real host panel: ' + JSON.stringify(geometry))
 }
 
 function isRun(request, sessionId) {
@@ -44,10 +74,16 @@ async function runFromButton(page, sessionId, button) {
   return result.id
 }
 
-async function downloadZip(page, link) {
+async function downloadZip(page, link, evidenceName) {
   const [download] = await Promise.all([page.waitForEvent('download'), link.click()])
   assert.equal(await download.failure(), null, 'Browser download failed')
-  return unzipSync(new Uint8Array(await readFile(await download.path())))
+  const bytes = await readFile(await download.path())
+  if (evidenceDirectory) {
+    await mkdir(evidenceDirectory, { recursive: true })
+    await writeFile(path.join(evidenceDirectory, evidenceName), bytes)
+    artifacts.push({ name: evidenceName, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
+  }
+  return unzipSync(new Uint8Array(bytes))
 }
 
 async function checkBrowser(host) {
@@ -67,6 +103,7 @@ async function checkBrowser(host) {
     await page.addLocatorHandler(signIn, () => signIn.getByRole('button', { name: 'Close', exact: true }).click())
     await page.goto(host.entryUrl)
     await openFixture(page, host.sessionId)
+    await capture(page, 'historical-reply')
     step = 'exporting the historical reply with a discovered template'
     const action = page.getByRole('button', { name: 'Export Word…', exact: true })
     await action.click()
@@ -79,11 +116,13 @@ async function checkBrowser(host) {
     await dialog.getByText('Source Markdown and referenced images', { exact: true }).click()
     assert.match(await dialog.locator('pre').innerText(), /historic reply/i)
     await dialog.getByLabel('Template', { exact: true }).selectOption({ index: 1 })
+    await capture(page, 'export-source-and-template')
     const exportId = await runFromButton(page, host.sessionId, dialog.getByRole('button', { name: 'Export Word', exact: true }))
     const exported = dialog.locator('[role=status] a[download][href*="resultId=' + exportId + '"]').filter({ hasText: /\.docx$/i })
-    const docx = await downloadZip(page, exported)
+    const docx = await downloadZip(page, exported, 'historical-reply.docx')
     assert.equal(Object.keys(docx).filter(p => p.startsWith('word/media/')).length, 2)
     assert.match(strFromU8(docx['word/document.xml']), /historic reply/i)
+    await capture(page, 'export-completed')
     if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     console.log('Browser: historical reply and two images exported through a discovered template.')
 
@@ -99,16 +138,35 @@ async function checkBrowser(host) {
     await openPanel(page)
     await page.getByLabel('Local files').setInputFiles(host.docxPath)
     await page.getByRole('combobox', { name: /^Operation/ }).selectOption('convert.docx.to_markdown')
+    const workspacePath = page.getByLabel('Workspace file', { exact: true })
+    await workspacePath.fill('unfinished/待处理.md')
+    await assertPanelFieldsFit(page)
+    await capture(page, 'file-workbench')
+    try {
+      await page.setViewportSize({ width: 900, height: 780 })
+      await openPanel(page)
+      await page.getByRole('combobox', { name: /^Operation/ }).waitFor({ state: 'visible' })
+      assert.equal(await page.getByRole('combobox', { name: /^Operation/ }).inputValue(), 'convert.docx.to_markdown',
+        'Narrow docking must retain the selected file operation')
+      assert.equal(await workspacePath.inputValue(), 'unfinished/待处理.md', 'A presentation change must retain unfinished path input')
+      await assertPanelFieldsFit(page)
+      await capture(page, 'narrow-file-workbench')
+    } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
+    await openPanel(page)
+    assert.equal(await page.getByRole('combobox', { name: /^Operation/ }).inputValue(), 'convert.docx.to_markdown')
+    assert.equal(await workspacePath.inputValue(), 'unfinished/待处理.md')
+    await assertPanelFieldsFit(page)
     const importId = await runFromButton(page, host.sessionId, page.getByRole('button', { name: 'Run', exact: true }))
     const primary = page.locator(':scope > a[download][href*="resultId=' + importId + '"]').filter({ hasText: /\.md$/i })
     const result = page.locator('li').filter({ has: primary }).first()
     assert.ok(await result.evaluate(row => row.scrollWidth <= row.clientWidth + 1),
       'The saved logical path and result controls must fit the session panel')
     await result.getByRole('button', { name: 'Open result' }).click()
-    const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }))
+    const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }), 'imported-document.zip')
     const mdPath = Object.keys(archive).find(p => /\.md$/i.test(p))
     assert.ok(mdPath, 'Bundle is missing the Markdown')
     assertImportedImages(archive, mdPath)
+    await capture(page, 'imported-document')
     console.log('Browser: DOCX import and ZIP download contain Markdown and both referenced images.')
 
     step = 'reopening the session and selecting a single section'
@@ -123,10 +181,27 @@ async function checkBrowser(host) {
     assert.match(await preview.textContent(), /second section/i)
     assert.doesNotMatch(await preview.textContent(), /historic reply/i)
     assert.doesNotMatch(await editor.innerText(), /second section/i)
+    await capture(page, 'selected-section')
+    try {
+      await page.setViewportSize({ width: 900, height: 780 })
+      await openPanel(page)
+      await result.waitFor({ state: 'visible' })
+      await preview.waitFor({ state: 'visible' })
+      assert.match(await preview.textContent(), /second section/i, 'Narrow docking must preserve the selected section')
+      assert.doesNotMatch(await preview.textContent(), /historic reply/i)
+      await assertPanelFieldsFit(page)
+      assert.ok(await result.evaluate(row => row.clientWidth > 0 && row.scrollWidth <= row.clientWidth + 1),
+        'The reopened result controls must fit the narrower session panel')
+      await capture(page, 'narrow-selected-section')
+    } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
+    await preview.waitFor({ state: 'visible' })
+    assert.match(await preview.textContent(), /second section/i, 'Restoring the docked panel must preserve the selected section')
+    assert.doesNotMatch(await preview.textContent(), /historic reply/i)
     await result.getByRole('button', { name: 'Add section to draft' }).click()
     await result.getByText('Added to the conversation draft.').waitFor()
     assert.match(await editor.innerText(), /second section/i)
     assert.doesNotMatch(await editor.innerText(), /historic reply/i)
+    await capture(page, 'draft-added')
     step = 'recovering a converted batch row after a lost response'
     const original = await readFile(host.docxPath)
     await page.getByLabel('Local files').setInputFiles([
@@ -179,6 +254,7 @@ async function checkBrowser(host) {
         response => response.request() === second, { timeout: CORE_RESPONSE_TIMEOUT })
       assert.ok(response.ok(), 'The other batch row must receive its result')
       await normal.getByText(/Completed/).waitFor()
+      await capture(page, 'batch-partial-failure')
       await page.getByRole('button', { name: 'Check and retry unfinished items', exact: true }).click()
       await lost.getByText(/Completed/).waitFor()
       assert.equal(posts.length, 2, 'No second POST for the recovered row or the already completed row')
@@ -187,6 +263,7 @@ async function checkBrowser(host) {
       assert.equal(durable.filter(item => posts.includes(item.id)).length, 2)
       const exact = await host.request(host.uri('result', {resultId: posts[0]}))
       assert.equal((await exact.json()).id, posts[0])
+      await capture(page, 'batch-recovered')
     } finally { await page.unroute(routePattern, intercept) }
     console.log('Browser: mixed batch recovered the exact saved result after reply loss without submitting another job.')
     const history = await host.rpc('session/events', { request: { address: { kind: 'session', sessionId: host.sessionId }, maxMessages: 40 } })
@@ -198,6 +275,7 @@ async function checkBrowser(host) {
     assert.equal(events.filter(event => event.type === 'turn/start').length, 1, 'The fixture must remain the only model turn')
     console.log('Browser: saved result reopened; only the selected section was added to the draft; no further turn started.')
   } catch (error) {
+    if (page) await capture(page, 'failure').catch(() => {})
     const alerts = page ? await page.locator('[role=alert]:visible').allTextContents().catch(() => []) : []
     if (alerts.length) console.error('Visible DSH errors:', alerts.join(' / ').slice(0, 500))
     if (page && step === 'connecting to the installed DSH') {
@@ -208,7 +286,15 @@ async function checkBrowser(host) {
     }
     throw new Error('Browser acceptance failed while ' + step + ': ' + String(error?.message ?? error)
       .replace(/((?:token|key|ticket|code)=)[^\s&#]+/gi, '$1[redacted]'))
-  } finally { await browser.close() }
+  } finally {
+    try {
+      if (evidenceDirectory) {
+        await mkdir(evidenceDirectory, { recursive: true })
+        await writeFile(path.join(evidenceDirectory, 'evidence.json'), JSON.stringify({ captures, artifacts,
+          scope: 'Synthetic historical session; installed DSH and immutable Core; English Chromium at 1600x1000 and selected result at 900x780. No extra model turn.' }, null, 2) + '\n')
+      }
+    } finally { await browser.close() }
+  }
 }
 
 await withInstalledHost({}, checkBrowser)

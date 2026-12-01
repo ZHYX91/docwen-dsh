@@ -110,6 +110,8 @@ jobs:
         run: node scripts/host-smoke.mjs
       - name: Exercise the installed DSH session panel in Chromium
         shell: pwsh
+        env:
+          DOCWEN_DSH_BROWSER_EVIDENCE: ${{ runner.temp }}/docwen-browser-evidence
         run: |
           $ui = Join-Path $env:RUNNER_TEMP 'docwen-test-browser'
           npm install --prefix $ui --no-audit --no-fund --save-exact playwright@1.62.1
@@ -120,3 +122,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NODE_PATH = Join-Path $ui 'node_modules'
           node scripts/browser-smoke.mjs
+      - name: Retain installed-host UI and independently inspectable output evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dsh-browser-${{ matrix.dsh }}-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/docwen-browser-evidence
+          if-no-files-found: warn
+          retention-days: 7
