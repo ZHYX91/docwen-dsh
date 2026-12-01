@@ -8,14 +8,14 @@ Export completed conversation replies, bring selected document sections into a d
 
 The DSH plugin installer calls `pnpm`. Keep it on the same PATH as the host. The DSH source tree for this release pins `pnpm@11.28.5`.
 
-DocWen DSH `0.1.1` supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
+The `0.1.1` source preview supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
 
-For the 0.1.1 public preview, choose that version on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases), download `zhyx91-docwen-dsh-0.1.1.tgz` and `SHA256SUMS`, and verify the checksum. The earlier 0.1.0 archive supports Harness Web `0.2.3-alpha.2` only. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
+The published preview on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases) is `0.1.0`; it supports Harness Web `0.2.3-alpha.2` only. Download `zhyx91-docwen-dsh-0.1.0.tgz` and `SHA256SUMS` from that release and verify the checksum. For Harness Web `0.2.3-alpha.3`, [build the current source preview](#build-and-verify-from-source) or install a reviewed commit; a `0.1.1` release archive is not yet published. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
 
 From the directory where you downloaded the archive, run:
 
 ```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
 dsh web
 ```
 
@@ -81,7 +81,7 @@ npm test
 npm pack
 ```
 
-The resulting archive includes the host, browser client and bundled dependency notices. Install it using the commands above. To install a reviewed commit directly, use `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` and allow only the install-time build key printed by DSH in that profile’s `pnpm-workspace.yaml`.
+The resulting `zhyx91-docwen-dsh-0.1.1.tgz` archive includes the host, browser client and bundled dependency notices. Install this source preview with `dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz`, then run `dsh web`. To install a reviewed commit directly, use `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` and allow only the install-time build key printed by DSH in that profile’s `pnpm-workspace.yaml`.
 
 After `npm ci`, set `DSH_BIN` to the installed `@deepseek-ai/dsh/lib/bin.js` and `DOCWEN_DSH_EXECUTABLE` to the absolute path of the Core CLI. Run `node scripts/host-smoke.mjs`. It packs the plugin, installs it into a temporary Web profile, and checks a completed reply, two distinct image sources, Word and Markdown downloads, a fork, session isolation, cancellation, the slash command and native tool delivery. The fixture supplies the historical turn. An online model account is unnecessary.
 
