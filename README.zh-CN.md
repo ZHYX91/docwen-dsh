@@ -8,14 +8,14 @@
 
 DSH 安装插件时会调用 `pnpm`，请将其加入宿主的 PATH。此 DSH 版本的源码锁定 `pnpm@11.28.5`。
 
-`0.1.1` 源码预览版支持 DeepSeek Harness Web `0.2.3-alpha.2` 和 `0.2.3-alpha.3`，需搭配本地 DocWen Machine v2 CLI。Harness 宿主与 DocWen 进程须使用同一套本机文件系统。将 CLI 加入宿主的 PATH，或在启动 Harness 前把 `DOCWEN_DSH_EXECUTABLE` 设为可执行文件的绝对路径。通过源码安装的 CLI 通常叫 `docwen`。
+DocWen DSH `0.1.1` 支持 DeepSeek Harness Web `0.2.3-alpha.2` 和 `0.2.3-alpha.3`，需搭配本地 DocWen Machine v2 CLI。Harness 宿主与 DocWen 进程须使用同一套本机文件系统。将 CLI 加入宿主的 PATH，或在启动 Harness 前把 `DOCWEN_DSH_EXECUTABLE` 设为可执行文件的绝对路径。通过源码安装的 CLI 通常叫 `docwen`。
 
-目前 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 上已发布的预览版是 `0.1.0`，仅支持 Harness Web `0.2.3-alpha.2`。从该发布下载 `zhyx91-docwen-dsh-0.1.0.tgz` 和 `SHA256SUMS`，并核对摘要。使用 Harness Web `0.2.3-alpha.3` 时，请[构建当前源码预览版](#从源码构建和验证)或安装已审查的固定提交；`0.1.1` 发布归档尚未提供。建议使用 DocWen `0.24.1` 或更新版本，以取得更新后的 PDF 版面处理和分发许可说明。
+从 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 的 `0.1.1` 公开预览条目下载 `zhyx91-docwen-dsh-0.1.1.tgz` 和 `SHA256SUMS`，并核对摘要。此条目出现前，可以[从源码构建归档](#从源码构建和验证)，或安装已审查的固定提交。此前的 `0.1.0` 归档仅支持 Harness Web `0.2.3-alpha.2`。建议使用 DocWen `0.24.1` 或更新版本，以取得更新后的 PDF 版面处理和分发许可说明。
 
 在下载归档的目录中运行：
 
 ```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
 dsh web
 ```
 
