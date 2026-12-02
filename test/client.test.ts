@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
+
 const item = (name: string): Item => ({ key: name, label: name, media: fileMedia(name), source: { kind: 'workspace', path: name } })
 const pdf = { role:'source', min_items:1, max_items:1, media_types:['application/pdf'] }
 function capability(id: string, slots: Capability['input_shape']['slots']): Capability {
@@ -200,6 +201,45 @@ test('a superseded results error cannot appear after a newer refresh succeeds', 
   assert.equal(binding.snapshot().error, undefined)
 })
 
+test('attachment refreshes retain the latest list and ignore superseded errors', async t => {
+  const old = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    assert.equal(new URL(address, 'http://test').searchParams.get('action'), 'attachments')
+    return ++requests === 1 ? old.promise : Response.json([{ id: 'new', name: 'new.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }])
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  const first = binding.refreshAttachments(signal)
+  await binding.refreshAttachments(signal)
+  old.resolve(Response.json([{ id: 'old', name: 'old.docx' }]))
+  await first
+  assert.deepEqual(binding.snapshot().attachments.map(item => item.id), ['new'])
+
+  const stale = delayed<Response>()
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 3 ? stale.promise : Response.json([]))
+  const previous = binding.refreshAttachments(signal)
+  await binding.refreshAttachments(signal)
+  stale.resolve(Response.json({ error: 'Old attachment refresh failed' }, { status: 500 }))
+  await previous
+  assert.deepEqual(binding.snapshot().attachments, [])
+  assert.equal(binding.snapshot().error, undefined)
+})
+
+test('a superseded active-task failure cannot mask a later successful status', async t => {
+  const old = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? old.promise : Response.json({ id: 'current' }))
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  const first = binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  old.resolve(Response.json({ error: 'Expired status request' }, { status: 500 }))
+  await first
+  assert.equal(binding.snapshot().active?.id, 'current')
+  assert.equal(binding.snapshot().error, undefined)
+})
+
 test('saved-results refreshes cannot overwrite completed actions or reappear in a switched session', async t => {
   const original = delayed<Response>()
   const afterCompletion = delayed<Response>()
@@ -237,4 +277,69 @@ test('saved-results refreshes cannot overwrite completed actions or reappear in 
   await closingPanel
   assert.deepEqual(first.snapshot().results.map(row => row.id), [finishedId])
   assert.deepEqual(second.snapshot().results.map(row => row.id), ['other-session'])
+})
+
+test('a remounted panel can submit its original ordered files and options only in the owning session', async t => {
+  const binding = new SessionBinding('owner')
+  const source: Item = { ...item('local.pdf'), source: { kind: 'upload', file: new File(['original bytes'], 'local.pdf') } }
+  const merged = capability('merge.pdf.documents', [{ role: 'source', min_items: 2, media_types: ['application/pdf'] }])
+  let notifications = 0
+  const unmount = binding.subscribe(() => { notifications++ })
+  binding.updateWorkbench({ items: [item('second.pdf'), source], path: 'unfinished/path', selected: merged.capability_id,
+    options: { pages: [3, 1], offset_range: '2-4' }, preview: source.key })
+  binding.updateResultView('saved', { expanded: true, sectionIndex: 2, imageId: 'picture' })
+  binding.updateExportOptions('combined', { template_name: 'chosen-template', proofread: {} })
+  unmount()
+  const before = notifications
+  binding.updateResultView('saved', { sectionIndex: 1 })
+  assert.equal(notifications, before, 'unmounted views must be unsubscribed')
+  // A new component subscribes to the same session; no file input can reconstruct
+  // this browser File after a remount, so the stored draft must retain its bytes.
+  const remounted = binding.snapshot()
+  assert.equal(remounted.workbench.path, 'unfinished/path')
+  assert.equal(remounted.workbench.preview, source.key)
+  assert.deepEqual(remounted.resultViews.saved, { expanded: true, sectionIndex: 1, imageId: 'picture' })
+  assert.equal(remounted.exportOptions.combined.template_name, 'chosen-template')
+  assert.deepEqual(new SessionBinding('other').snapshot().workbench.items, [])
+  assert.deepEqual(new SessionBinding('other').snapshot().resultViews, {})
+  let posted = false
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const query = new URL(address, 'http://test').searchParams
+    assert.equal(query.get('sessionId'), 'owner')
+    assert.equal(query.get('action'), 'run')
+    assert.ok(init.body instanceof FormData)
+    const request = JSON.parse(String(init.body.get('intent')))
+    assert.equal(request.capabilityId, merged.capability_id)
+    assert.deepEqual(request.sources, [{ kind: 'workspace', path: 'second.pdf' }, { kind: 'upload', field: 'file1' }])
+    assert.deepEqual(request.options, { pages: [3, 1], offset_range: '2-4' })
+    assert.equal(await (init.body.get('file1') as File).text(), 'original bytes')
+    posted = true
+    return Response.json(result(query.get('taskId')!))
+  })
+  await binding.submit(jobsFor(merged, remounted.workbench.items, remounted.workbench.options))
+  assert.ok(posted)
+  assert.equal(binding.snapshot().jobs[0].status, 'done')
+  binding.dispose()
+  assert.deepEqual(binding.snapshot().workbench.items, [], 'plugin disposal must release retained browser Files')
+  assert.deepEqual(binding.snapshot().resultViews, {})
+  assert.deepEqual(binding.snapshot().exportOptions, {})
+  binding.updateWorkbench({ items: [source] })
+  assert.deepEqual(binding.snapshot().workbench.items, [], 'disposed bindings cannot reacquire draft files')
+})
+
+test('deleting one result clears only its view state and only after server success', async t => {
+  const binding = new SessionBinding('owner')
+  binding.updateResultView('one', { expanded: true, sectionIndex: 3 })
+  binding.updateResultView('two', { expanded: true, sectionIndex: 1 })
+  let allowed = false
+  t.mock.method(globalThis, 'fetch', async (_address: string, init: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(init.body)), { resultId: 'one' })
+    return Response.json({ ok: allowed })
+  })
+  await binding.remove('one')
+  assert.equal(binding.snapshot().resultViews.one.sectionIndex, 3)
+  allowed = true
+  await binding.remove('one')
+  assert.equal(binding.snapshot().resultViews.one, undefined)
+  assert.equal(binding.snapshot().resultViews.two.sectionIndex, 1)
 })

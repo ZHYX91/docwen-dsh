@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
 import { OptionFields } from './client-options.js'
 import { api, available, capName, compatible, fileMedia, identifier, jobsFor, LAYOUT_MERGE, resultItem, shifted, sourceSlot, workbenchOptions,
@@ -50,11 +50,9 @@ export function FilePreview({ sessionId, item, t }: { sessionId: string; item: I
 export function Workbench({ binding, catalog, attachments, results, busy, t }: {
   binding: SessionBinding; catalog: Catalog; attachments: Attachment[]; results: Result[]; busy: boolean; t: Text
 }) {
-  const [items, setItems] = useState<Item[]>([])
-  const [path, setPath] = useState('')
-  const [selected, setSelected] = useState('')
-  const [options, setOptions] = useState<Options>({})
-  const [preview, setPreview] = useState('')
+  const { items, path, selected, options, preview } = useSyncExternalStore(binding.subscribe, binding.snapshot).workbench
+  const setPath = (path: string) => binding.updateWorkbench({ path })
+  const setOptions = (options: Options) => binding.updateWorkbench({ options })
   const choices = catalog.capabilities.filter(cap => compatible(cap, items))
   const operation = choices.find(c => c.capability_id === selected)
   const jobs = operation ? jobsFor(operation, items, options) : []
@@ -67,11 +65,10 @@ export function Workbench({ binding, catalog, attachments, results, busy, t }: {
     !mixed?.input_shape.slots.find(s => s.role === 'source')?.media_types.includes(m)))]
     .map(m => (m === 'application/vnd.ofd' ? 'OFD' : 'XPS') + ' → PDF')
   function changeItems(next: Item[]) {
-    setItems(next)
-    if (selected && !catalog.capabilities.some(c => c.capability_id === selected && compatible(c, next))) {
-      setSelected('')
-      setOptions({})
-    }
+    const incompatible = selected && !catalog.capabilities.some(c => c.capability_id === selected && compatible(c, next))
+    binding.updateWorkbench({ items: next,
+      ...(incompatible ? { selected: '', options: {} } : {}),
+      ...(!next.some(item => item.key === preview) ? { preview: '' } : {}) })
   }
   const attached = (id: string) => {
     const value = attachments.find(a => a.id === id)
@@ -116,12 +113,12 @@ export function Workbench({ binding, catalog, attachments, results, busy, t }: {
       <button type="button" disabled={i === items.length - 1} onClick={() => changeItems(shifted(items, i, 1))}>{t('Down', '下移')}</button>{' '}
       <button type="button" onClick={() => changeItems(items.filter(v => v.key !== item.key))}>{t('Remove', '移除')}</button>{' '}
       {(raster.has(item.media) || plain.has(item.media)) && <button type="button" aria-expanded={preview === item.key}
-        onClick={() => setPreview(preview === item.key ? '' : item.key)}>{t('Preview', '预览')}</button>}
+        onClick={() => binding.updateWorkbench({ preview: preview === item.key ? '' : item.key })}>{t('Preview', '预览')}</button>}
       {preview === item.key && <FilePreview item={item} sessionId={binding.sessionId} t={t}/>}
       </li>)}</ol>}
     {items.length > 0 && <form onSubmit={e => { e.preventDefault(); if (jobs.length) void binding.submit(jobs) }}>
       <label>{t('Operation', '操作')} <select aria-label={t('Operation', '操作')} value={operation?.capability_id ?? ''} onChange={e => {
-        setSelected(e.target.value); setOptions(workbenchOptions(choices.find(c => c.capability_id === e.target.value)))
+        binding.updateWorkbench({ selected: e.target.value, options: workbenchOptions(choices.find(c => c.capability_id === e.target.value)) })
       }}><option value="">{t('Choose an operation…', '选择操作…')}</option>
         {choices.map(c => <option key={c.capability_id} value={c.capability_id}>{capName(c, t)}</option>)}
       </select></label>

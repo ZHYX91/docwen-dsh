@@ -8,14 +8,14 @@ Export completed conversation replies, bring selected document sections into a d
 
 The DSH plugin installer calls `pnpm`. Keep it on the same PATH as the host. The DSH source tree for this release pins `pnpm@11.28.5`.
 
-The `0.1.1` source preview supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
+DocWen DSH `0.1.1` supports DeepSeek Harness Web `0.2.3-alpha.2` and `0.2.3-alpha.3` with a local DocWen Machine v2 CLI. The Harness host and DocWen process must share a local filesystem. Install the CLI on the host's PATH or set `DOCWEN_DSH_EXECUTABLE` to its absolute executable path before starting Harness. A source-installed CLI commonly uses the executable name `docwen`.
 
-The published preview on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases) is `0.1.0`; it supports Harness Web `0.2.3-alpha.2` only. Download `zhyx91-docwen-dsh-0.1.0.tgz` and `SHA256SUMS` from that release and verify the checksum. For Harness Web `0.2.3-alpha.3`, [build the current source preview](#build-and-verify-from-source) or install a reviewed commit; a `0.1.1` release archive is not yet published. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
+For the `0.1.1` public preview, get `zhyx91-docwen-dsh-0.1.1.tgz` and `SHA256SUMS` from the matching entry on the [GitHub releases page](https://github.com/ZHYX91/docwen-dsh/releases) and verify the checksum. Before that entry appears, [build the archive from source](#build-and-verify-from-source) or install a reviewed commit. The earlier `0.1.0` archive supports Harness Web `0.2.3-alpha.2` only. Use DocWen `0.24.1` or later for the revised PDF layout and redistribution notices.
 
 From the directory where you downloaded the archive, run:
 
 ```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
 dsh web
 ```
 

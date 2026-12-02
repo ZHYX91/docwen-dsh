@@ -1,5 +1,19 @@
 import type { Result, ResultPage } from './documents.js'
-import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Job, type Reply } from './client-model.js'
+import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type Options, type Reply } from './client-model.js'
+
+export interface WorkbenchDraft {
+  items: Item[]
+  path: string
+  selected: string
+  options: Options
+  preview: string
+}
+export interface ResultView {
+  expanded: boolean
+  sectionIndex: number
+  imageId: string
+}
+export const closedResult: Readonly<ResultView> = { expanded: false, sectionIndex: 0, imageId: '' }
 
 export interface Active {
   id: string
@@ -18,6 +32,13 @@ interface State {
   busyId?: string
   stopping: boolean
   error?: string
+  workbench: WorkbenchDraft
+  resultViews: Record<string, ResultView>
+  exportOptions: Record<string, Options>
+}
+function initialState(): State {
+  return { results: [], attachments: [], jobs: [], replies: [], active: null, running: false, stopping: false,
+    workbench: { items: [], path: '', selected: '', options: {}, preview: '' }, resultViews: {}, exportOptions: {} }
 }
 function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job {
   // Retrying only needs input bytes for failed rows. Finished rows keep their display metadata.
@@ -27,9 +48,12 @@ function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job 
 
 export class SessionBinding {
   private listeners = new Set<() => void>()
-  private state: State = { results: [], attachments: [], jobs: [], replies: [], active: null, running: false, stopping: false }
+  // The host unmounts panel sections when docking room changes or the panel hides.
+  // Keep unsent files/options and result choices in the owning session, not its DOM.
+  private state: State = initialState()
   private revision = 0
   private resultSequence = 0
+  private attachmentSequence = 0
   private sequence = 0
   private disposed = false
   private lifecycle = new AbortController()
@@ -42,6 +66,16 @@ export class SessionBinding {
     if (this.disposed) return
     this.state = { ...this.state, ...changes }
     this.listeners.forEach(fn => fn())
+  }
+  updateWorkbench(changes: Partial<WorkbenchDraft>) {
+    this.set({ workbench: { ...this.state.workbench, ...changes } })
+  }
+  updateResultView(resultId: string, changes: Partial<ResultView>) {
+    this.set({ resultViews: { ...this.state.resultViews,
+      [resultId]: { ...(this.state.resultViews[resultId] ?? closedResult), ...changes } } })
+  }
+  updateExportOptions(scope: string, options: Options) {
+    this.set({ exportOptions: { ...this.state.exportOptions, [scope]: options } })
   }
   private url(action: string, fields: Record<string, string> = {}, upload = false) {
     return api(this.sessionId, action, fields, upload)
@@ -75,10 +109,12 @@ export class SessionBinding {
     } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
   }
   refreshAttachments = async (signal: AbortSignal) => {
+    const sequence = ++this.attachmentSequence
+    const isCurrent = () => !signal.aborted && !this.disposed && sequence === this.attachmentSequence
     try {
       const attachments = await json<Attachment[]>(this.url('attachments'), { signal })
-      if (!signal.aborted) this.set({ attachments })
-    } catch (error) { if (!signal.aborted) this.set({ error: String(error) }) }
+      if (isCurrent()) this.set({ attachments })
+    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
   }
   refreshActive = async (signal: AbortSignal) => {
     const generation = ++this.sequence
@@ -88,7 +124,9 @@ export class SessionBinding {
       const previous = this.state.active
       if (active || previous) this.set({ active })
       if (previous && !active && !this.state.running) await this.refreshResults(signal)
-    } catch (error) { if (!signal.aborted) this.set({ error: String(error) }) }
+    } catch (error) {
+      if (!signal.aborted && !this.disposed && generation === this.sequence) this.set({ error: String(error) })
+    }
   }
   toggle(reply: Reply) {
     const existing = this.state.replies
@@ -182,12 +220,14 @@ export class SessionBinding {
       const data = await this.post('delete', { resultId })
       if (!data.ok) throw new Error('DocWen HTTP: delete failed.')
       this.revision++
-      this.set({ results: this.state.results.filter(r => r.id !== resultId) })
+      const resultViews = { ...this.state.resultViews }
+      delete resultViews[resultId]
+      this.set({ results: this.state.results.filter(r => r.id !== resultId), resultViews })
     } catch (error) { this.set({ error: String(error) }) }
   }
   private post(action: string, params: unknown) {
     return json<{ ok: boolean }>(this.url(action), { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
-  dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear() }
+  dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear(); this.state = initialState() }
 }
