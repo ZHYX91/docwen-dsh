@@ -231,20 +231,3 @@ export class SessionBinding {
   }
   dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear(); this.state = initialState() }
 }
-
-/** The plugin runtime owns drafts even when every view of a conversation is unmounted. */
-export class SessionBindings {
-  private sessions = new Map<string, SessionBinding>()
-  get(sessionId: string): SessionBinding {
-    let binding = this.sessions.get(sessionId)
-    if (!binding) {
-      binding = new SessionBinding(sessionId)
-      this.sessions.set(sessionId, binding)
-    }
-    return binding
-  }
-  dispose() {
-    this.sessions.forEach(binding => binding.dispose())
-    this.sessions.clear()
-  }
-}

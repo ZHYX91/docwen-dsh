@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, 
 import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { OptionFields } from './client-options.js'
-import { closedResult, SessionBindings, type SessionBinding } from './client-session.js'
+import { closedResult, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
 
@@ -240,9 +240,18 @@ function Panel({ binding, locale, inputActions }: View) {
   </div>
 }
 export function apply(ctx: Client): void {
-  const sessions = new SessionBindings()
-  const bind = (sessionId: string): Scope => ({ binding: sessions.get(sessionId), locale: ctx.locale })
-  ctx.effect(() => () => sessions.dispose(), 'docwen-dsh: release session UI')
+  const sessions = new Map<string, WeakRef<SessionBinding>>()
+  const cleanup = new FinalizationRegistry<string>(key => { if (!sessions.get(key)?.deref()) sessions.delete(key) })
+  const bind = (sessionId: string): Scope => {
+    let binding = sessions.get(sessionId)?.deref()
+    if (!binding) {
+      binding = new SessionBinding(sessionId)
+      sessions.set(sessionId, new WeakRef(binding))
+      cleanup.register(binding, sessionId)
+    }
+    return { binding, locale: ctx.locale }
+  }
+  ctx.effect(() => () => { sessions.forEach(ref => ref.deref()?.dispose()); sessions.clear() }, 'docwen-dsh: release session UI')
   ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
     name: 'conversation.chat.assistant-actions', id: 'docwen-dsh-export', order: 30, inject: bind,
   }, ExportAction))

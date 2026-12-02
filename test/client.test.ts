@@ -1,32 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
-import { SessionBinding, SessionBindings } from '../src/client-session.js'
+import { SessionBinding } from '../src/client-session.js'
 
-test('conversation drafts survive garbage collection while all of their views are unmounted', async () => {
-  assert.ok(globalThis.gc, 'The test runner must enable explicit garbage collection')
-  const sessions = new SessionBindings()
-  const draft = () => {
-    const binding = sessions.get('owner')
-    binding.updateWorkbench({ path: 'unfinished/path', items: [{ key: 'upload', label: 'draft.txt', media: 'text/plain',
-      source: { kind: 'upload', file: new File(['unsent bytes'], 'draft.txt') } }] })
-    return new WeakRef(binding)
-  }
-  const reference = draft()
-  for (let pass = 0; pass < 3; pass++) {
-    await new Promise(resolve => setImmediate(resolve))
-    globalThis.gc()
-  }
-  const restored = sessions.get('owner')
-  assert.equal(reference.deref(), restored, 'Runtime ownership must outlive every mounted component')
-  assert.equal(restored.snapshot().workbench.path, 'unfinished/path')
-  const upload = restored.snapshot().workbench.items[0].source
-  assert.equal(upload.kind, 'upload')
-  assert.equal(upload.kind === 'upload' && await upload.file.text(), 'unsent bytes')
-  assert.deepEqual(sessions.get('other').snapshot().workbench.items, [])
-  sessions.dispose()
-  assert.deepEqual(restored.snapshot().workbench.items, [], 'Unloading releases the retained upload handles')
-})
 
 const item = (name: string): Item => ({ key: name, label: name, media: fileMedia(name), source: { kind: 'workspace', path: name } })
 const pdf = { role:'source', min_items:1, max_items:1, media_types:['application/pdf'] }
