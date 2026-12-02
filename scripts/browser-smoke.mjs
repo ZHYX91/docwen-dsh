@@ -158,6 +158,18 @@ async function checkBrowser(host) {
     assert.equal(await page.getByRole('combobox', { name: /^Operation/ }).inputValue(), 'convert.docx.to_markdown')
     assert.equal(await workspacePath.inputValue(), 'unfinished/待处理.md')
     await assertPanelFieldsFit(page)
+    step = 'retaining an unfinished upload while another conversation is open'
+    const other = await host.rpc('session/fork', { request: { sessionId: host.sessionId } })
+    await openFixture(page, other.sessionId)
+    const heap = await page.context().newCDPSession(page)
+    await heap.send('HeapProfiler.collectGarbage')
+    await heap.detach()
+    await openFixture(page, host.sessionId)
+    await openPanel(page)
+    assert.equal(await page.getByRole('combobox', { name: /^Operation/ }).inputValue(), 'convert.docx.to_markdown',
+      'Switching conversations must retain the unsent upload and selected operation after garbage collection')
+    assert.equal(await workspacePath.inputValue(), 'unfinished/待处理.md')
+    await capture(page, 'draft-restored-after-conversation-switch')
     const importId = await runFromButton(page, host.sessionId, page.getByRole('button', { name: 'Run', exact: true }))
     const primary = page.locator(':scope > a[download][href*="resultId=' + importId + '"]').filter({ hasText: /\.md$/i })
     const result = page.locator('li').filter({ has: primary }).first()

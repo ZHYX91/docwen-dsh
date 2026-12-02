@@ -53,6 +53,7 @@ export class SessionBinding {
   private state: State = initialState()
   private revision = 0
   private resultSequence = 0
+  private attachmentSequence = 0
   private sequence = 0
   private disposed = false
   private lifecycle = new AbortController()
@@ -108,10 +109,12 @@ export class SessionBinding {
     } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
   }
   refreshAttachments = async (signal: AbortSignal) => {
+    const sequence = ++this.attachmentSequence
+    const isCurrent = () => !signal.aborted && !this.disposed && sequence === this.attachmentSequence
     try {
       const attachments = await json<Attachment[]>(this.url('attachments'), { signal })
-      if (!signal.aborted) this.set({ attachments })
-    } catch (error) { if (!signal.aborted) this.set({ error: String(error) }) }
+      if (isCurrent()) this.set({ attachments })
+    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
   }
   refreshActive = async (signal: AbortSignal) => {
     const generation = ++this.sequence
@@ -121,7 +124,9 @@ export class SessionBinding {
       const previous = this.state.active
       if (active || previous) this.set({ active })
       if (previous && !active && !this.state.running) await this.refreshResults(signal)
-    } catch (error) { if (!signal.aborted) this.set({ error: String(error) }) }
+    } catch (error) {
+      if (!signal.aborted && !this.disposed && generation === this.sequence) this.set({ error: String(error) })
+    }
   }
   toggle(reply: Reply) {
     const existing = this.state.replies
@@ -225,4 +230,21 @@ export class SessionBinding {
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
   dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear(); this.state = initialState() }
+}
+
+/** The plugin runtime owns drafts even when every view of a conversation is unmounted. */
+export class SessionBindings {
+  private sessions = new Map<string, SessionBinding>()
+  get(sessionId: string): SessionBinding {
+    let binding = this.sessions.get(sessionId)
+    if (!binding) {
+      binding = new SessionBinding(sessionId)
+      this.sessions.set(sessionId, binding)
+    }
+    return binding
+  }
+  dispose() {
+    this.sessions.forEach(binding => binding.dispose())
+    this.sessions.clear()
+  }
 }

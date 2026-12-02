@@ -19,7 +19,7 @@ await build({
 })
 const result = spawnSync(
   process.execPath,
-  ['--test', ...tests.map((name) => path.join('dist/tests', name.replace(/\.ts$/u, '.mjs')))],
+  ['--expose-gc', '--test', ...tests.map((name) => path.join('dist/tests', name.replace(/\.ts$/u, '.mjs')))],
   {
     stdio: 'inherit',
   },

@@ -1,7 +1,32 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
-import { SessionBinding } from '../src/client-session.js'
+import { SessionBinding, SessionBindings } from '../src/client-session.js'
+
+test('conversation drafts survive garbage collection while all of their views are unmounted', async () => {
+  assert.ok(globalThis.gc, 'The test runner must enable explicit garbage collection')
+  const sessions = new SessionBindings()
+  const draft = () => {
+    const binding = sessions.get('owner')
+    binding.updateWorkbench({ path: 'unfinished/path', items: [{ key: 'upload', label: 'draft.txt', media: 'text/plain',
+      source: { kind: 'upload', file: new File(['unsent bytes'], 'draft.txt') } }] })
+    return new WeakRef(binding)
+  }
+  const reference = draft()
+  for (let pass = 0; pass < 3; pass++) {
+    await new Promise(resolve => setImmediate(resolve))
+    globalThis.gc()
+  }
+  const restored = sessions.get('owner')
+  assert.equal(reference.deref(), restored, 'Runtime ownership must outlive every mounted component')
+  assert.equal(restored.snapshot().workbench.path, 'unfinished/path')
+  const upload = restored.snapshot().workbench.items[0].source
+  assert.equal(upload.kind, 'upload')
+  assert.equal(upload.kind === 'upload' && await upload.file.text(), 'unsent bytes')
+  assert.deepEqual(sessions.get('other').snapshot().workbench.items, [])
+  sessions.dispose()
+  assert.deepEqual(restored.snapshot().workbench.items, [], 'Unloading releases the retained upload handles')
+})
 
 const item = (name: string): Item => ({ key: name, label: name, media: fileMedia(name), source: { kind: 'workspace', path: name } })
 const pdf = { role:'source', min_items:1, max_items:1, media_types:['application/pdf'] }
@@ -197,6 +222,45 @@ test('a superseded results error cannot appear after a newer refresh succeeds', 
   await binding.refreshResults()
   old.resolve(Response.json({ error: 'Old refresh failed' }, { status: 500 }))
   await first
+  assert.equal(binding.snapshot().error, undefined)
+})
+
+test('attachment refreshes retain the latest list and ignore superseded errors', async t => {
+  const old = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    assert.equal(new URL(address, 'http://test').searchParams.get('action'), 'attachments')
+    return ++requests === 1 ? old.promise : Response.json([{ id: 'new', name: 'new.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }])
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  const first = binding.refreshAttachments(signal)
+  await binding.refreshAttachments(signal)
+  old.resolve(Response.json([{ id: 'old', name: 'old.docx' }]))
+  await first
+  assert.deepEqual(binding.snapshot().attachments.map(item => item.id), ['new'])
+
+  const stale = delayed<Response>()
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 3 ? stale.promise : Response.json([]))
+  const previous = binding.refreshAttachments(signal)
+  await binding.refreshAttachments(signal)
+  stale.resolve(Response.json({ error: 'Old attachment refresh failed' }, { status: 500 }))
+  await previous
+  assert.deepEqual(binding.snapshot().attachments, [])
+  assert.equal(binding.snapshot().error, undefined)
+})
+
+test('a superseded active-task failure cannot mask a later successful status', async t => {
+  const old = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? old.promise : Response.json({ id: 'current' }))
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  const first = binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  old.resolve(Response.json({ error: 'Expired status request' }, { status: 500 }))
+  await first
+  assert.equal(binding.snapshot().active?.id, 'current')
   assert.equal(binding.snapshot().error, undefined)
 })
 
