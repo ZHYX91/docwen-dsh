@@ -8,14 +8,14 @@
 
 DSH 安装插件时会调用 `pnpm`，请将其加入宿主的 PATH。此 DSH 版本的源码锁定 `pnpm@11.28.5`。
 
-DocWen DSH `0.1.1` 支持 DeepSeek Harness Web `0.2.3-alpha.2` 和 `0.2.3-alpha.3`，需搭配本地 DocWen Machine v2 CLI。Harness 宿主与 DocWen 进程须使用同一套本机文件系统。将 CLI 加入宿主的 PATH，或在启动 Harness 前把 `DOCWEN_DSH_EXECUTABLE` 设为可执行文件的绝对路径。通过源码安装的 CLI 通常叫 `docwen`。
+`0.1.1` 源码预览版支持 DeepSeek Harness Web `0.2.3-alpha.2` 和 `0.2.3-alpha.3`，需搭配本地 DocWen Machine v2 CLI。Harness 宿主与 DocWen 进程须使用同一套本机文件系统。将 CLI 加入宿主的 PATH，或在启动 Harness 前把 `DOCWEN_DSH_EXECUTABLE` 设为可执行文件的绝对路径。通过源码安装的 CLI 通常叫 `docwen`。
 
-在 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 选择 0.1.1 公开预览版，下载 `zhyx91-docwen-dsh-0.1.1.tgz` 和 `SHA256SUMS`，并核对摘要。此前的 0.1.0 预览包仅支持 Harness Web `0.2.3-alpha.2`。建议使用 DocWen `0.24.1` 或更新版本，以取得更新后的 PDF 版面处理和分发许可说明。
+目前 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 上已发布的预览版是 `0.1.0`，仅支持 Harness Web `0.2.3-alpha.2`。从该发布下载 `zhyx91-docwen-dsh-0.1.0.tgz` 和 `SHA256SUMS`，并核对摘要。使用 Harness Web `0.2.3-alpha.3` 时，请[构建当前源码预览版](#从源码构建和验证)或安装已审查的固定提交；`0.1.1` 发布归档尚未提供。建议使用 DocWen `0.24.1` 或更新版本，以取得更新后的 PDF 版面处理和分发许可说明。
 
 在下载归档的目录中运行：
 
 ```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
+dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.0.tgz
 dsh web
 ```
 
@@ -81,7 +81,7 @@ npm test
 npm pack
 ```
 
-生成的归档包含宿主端、浏览器端及依赖许可说明。用上文的安装命令添加该归档即可。也可用 `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` 安装已审查的固定提交；仅将 DSH 提示的该项构建许可加入这个 profile 的 `pnpm-workspace.yaml`。
+生成的 `zhyx91-docwen-dsh-0.1.1.tgz` 归档包含宿主端、浏览器端及依赖许可说明。使用 `dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz` 安装这个源码预览包，再运行 `dsh web`。也可用 `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` 安装已审查的固定提交；仅将 DSH 提示的该项构建许可加入这个 profile 的 `pnpm-workspace.yaml`。
 
 执行 `npm ci` 后，把 `DSH_BIN` 设为已安装的 `@deepseek-ai/dsh/lib/bin.js`，把 `DOCWEN_DSH_EXECUTABLE` 设为 Core CLI 的绝对路径，运行 `node scripts/host-smoke.mjs`。脚本会打包插件，在临时 Web profile 中安装，验证两种图片来源、成稿与反向下载、会话分支与隔离、取消、无模型命令和原生工具交付。测试夹具向宿主提交历史轮次，验收无需在线模型账号。
 
