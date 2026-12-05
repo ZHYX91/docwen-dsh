@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { unzipSync, strFromU8 } from 'fflate'
-import { assertImportedImages, withInstalledHost } from './host-smoke.mjs'
+import { assertImportedImages, twoPagePdf, withInstalledHost } from './host-smoke.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const CORE_RESPONSE_TIMEOUT = 305000
@@ -104,6 +104,34 @@ async function checkBrowser(host) {
     await page.goto(host.entryUrl)
     await openFixture(page, host.sessionId)
     await capture(page, 'historical-reply')
+    step = 'retaining unfinished page numbers when the host remounts the panel'
+    await openPanel(page)
+    await page.getByLabel('Local files').setInputFiles({ name: 'page-draft.pdf', mimeType: 'application/pdf', buffer: twoPagePdf() })
+    const partition = host.catalog.capabilities.find(cap => cap.options_schema.properties?.pages && cap.options_schema.required?.includes('pages'))
+    assert.ok(partition, 'The installed Core must expose a page-selection operation')
+    await page.getByRole('combobox', { name: /^Operation/ }).selectOption(partition.capability_id)
+    const pages = page.getByLabel('Page numbers', { exact: true })
+    await pages.fill('2, 2')
+    assert.equal(await pages.evaluate(input => input.validity.customError), true)
+    await pages.scrollIntoViewIfNeeded()
+    await capture(page, 'unfinished-page-numbers')
+    try {
+      await page.setViewportSize({ width: 900, height: 780 })
+      await openPanel(page)
+      await pages.waitFor({ state: 'visible' })
+      assert.equal(await pages.inputValue(), '2, 2', 'An unfinished page selection must survive responsive panel remounts')
+      assert.equal(await pages.evaluate(input => input.validity.customError), true,
+        'Remounting must preserve invalid page feedback instead of accepting an empty or older value')
+      assert.equal(await pages.evaluate(input => input.form.checkValidity()), false)
+      await pages.scrollIntoViewIfNeeded()
+      await capture(page, 'unfinished-page-numbers-restored')
+      await pages.fill('2, 1')
+      assert.equal(await pages.evaluate(input => input.validity.valid), true)
+    } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
+    await openPanel(page)
+    assert.equal(await pages.inputValue(), '2, 1', 'Valid page order must remain as entered after restoring the panel')
+    await page.getByRole('button', { name: 'Remove', exact: true }).click()
+    console.log('Browser: unfinished page numbers and native validation survive responsive panel remounts; corrections preserve order.')
     step = 'exporting the historical reply with a discovered template'
     const action = page.getByRole('button', { name: 'Export Word…', exact: true })
     await action.click()
