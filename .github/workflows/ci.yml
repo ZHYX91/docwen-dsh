@@ -50,7 +50,7 @@ jobs:
       - name: Verify and unpack the immutable DocWen release
         shell: pwsh
         env:
-          DOCWEN_TEST_VERSION: ${{ inputs.core_version || (matrix.dsh == '0.2.3-alpha.2' && '0.23.2' || '0.24.1') }}
+          DOCWEN_TEST_VERSION: ${{ inputs.core_version || (matrix.dsh == '0.2.3-alpha.2' && '0.23.2' || '0.24.2') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:DOCWEN_TEST_VERSION

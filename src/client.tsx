@@ -39,6 +39,7 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
   const state = useBinding(binding)
   const options = state.exportOptions[scope] ?? (cap?.options_schema.properties?.proofread ? { proofread: {} } : {})
   const setOptions = (options: Options) => binding.updateExportOptions(scope, options)
+  const drafts = state.exportOptionDrafts[scope] ?? {}
   if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前 DocWen 未提供 Markdown 转 Word。')}</p>
   return <form onSubmit={e => {
     e.preventDefault()
@@ -49,11 +50,13 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
       <legend>{t('Word export', '导出 Word')}</legend>
       <OptionFields schema={{ properties: Object.fromEntries(Object.entries(cap.options_schema.properties ?? {})
         .filter(([key]) => key === 'template_name' || key === 'proofread')) }}
-        options={options} setOptions={setOptions} catalog={catalog} t={t}/>
+        options={options} setOptions={setOptions} catalog={catalog} t={t}
+        drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
       <details><summary>{t('Document options', '文档选项')}</summary>
         <OptionFields schema={{ properties: Object.fromEntries(Object.entries(cap.options_schema.properties ?? {})
           .filter(([key]) => key !== 'template_name' && key !== 'proofread')) }}
-          options={options} setOptions={setOptions} catalog={catalog} t={t}/>
+          options={options} setOptions={setOptions} catalog={catalog} t={t}
+          drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
       </details>
       <button type="submit" disabled={!replies.length}>{replies.length > 1 ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
     </fieldset>
