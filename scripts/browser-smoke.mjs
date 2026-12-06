@@ -6,12 +6,14 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { unzipSync, strFromU8 } from 'fflate'
 import { assertImportedImages, withInstalledHost } from './host-smoke.mjs'
+import { checkOptionRefresh } from './browser-option-refresh.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const CORE_RESPONSE_TIMEOUT = 305000
 const evidenceDirectory = process.env.DOCWEN_DSH_BROWSER_EVIDENCE
 const captures = []
 const artifacts = []
+let optionRefresh
 
 async function capture(page, label) {
   if (!evidenceDirectory) return
@@ -290,6 +292,9 @@ async function checkBrowser(host) {
     assert.ok(events.some(event => event.type === 'command/done' && event.data.commandId === invocation.data.commandId && event.data.kind === 'success'))
     assert.equal(events.filter(event => event.type === 'turn/start').length, 1, 'The fixture must remain the only model turn')
     console.log('Browser: saved result reopened; only the selected section was added to the draft; no further turn started.')
+    step = 'preserving unavailable options after catalog refresh'
+    optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
+    console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')
   } catch (error) {
     if (page) await capture(page, 'failure').catch(() => {})
     const alerts = page ? await page.locator('[role=alert]:visible').allTextContents().catch(() => []) : []
@@ -306,7 +311,7 @@ async function checkBrowser(host) {
     try {
       if (evidenceDirectory) {
         await mkdir(evidenceDirectory, { recursive: true })
-        await writeFile(path.join(evidenceDirectory, 'evidence.json'), JSON.stringify({ captures, artifacts,
+        await writeFile(path.join(evidenceDirectory, 'evidence.json'), JSON.stringify({ captures, artifacts, optionRefresh,
           scope: 'Synthetic historical session; installed DSH and immutable Core; English Chromium at 1600x1000 and selected result at 900x780. No extra model turn.' }, null, 2) + '\n')
       }
     } finally { await browser.close() }

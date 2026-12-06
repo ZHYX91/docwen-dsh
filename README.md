@@ -37,7 +37,11 @@ The workbench initially selects separate image files and standard Markdown image
 
 ## File workbench
 
-Choose files first. The panel offers compatible operations reported by the installed Core. Options, templates, numbering schemes and optimizations come from the same installation. Depending on its capabilities, the workbench supports:
+Choose files first. The panel offers compatible operations reported by the installed Core. Options, templates, numbering schemes and optimizations come from the same installation.
+
+If **Refresh** removes a selected template, numbering scheme or option, the field keeps that selection and marks it **Unavailable selection**. Restore the resource and refresh, or choose an available value or **DocWen default** before exporting or running. An unavailable selection is never silently changed to a default.
+
+Depending on the installed Core's capabilities, the workbench supports:
 
 | Workflow | Examples |
 |---|---|
