@@ -120,9 +120,58 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
     control = integers ? <input {...attributes} type="text" placeholder={t('e.g. 1, 3, 4', '例如 1, 3, 4')}/>
       : <textarea {...attributes}/>
   } else if (spec.type === 'number' || spec.type === 'integer') {
-    control = <input id={id} type="number" min={spec.minimum} max={spec.maximum} step={spec.type === 'integer' ? 1 : 'any'}
-      required={required} value={typeof value === 'number' ? value : ''} placeholder={String(spec.default ?? '')}
-      onChange={e => setValue(Number.isFinite(e.target.valueAsNumber) ? e.target.valueAsNumber : undefined)} />
+    const raw = typeof draft === 'string' ? draft : typeof value === 'number' ? String(value) : ''
+    // A native number input exposes an empty value for visible drafts such as
+    // "2e". Keep the authored text, but use the browser's number implementation
+    // for syntax, bounds, integer steps and keyboard stepping.
+    function numericInput(text: string) {
+      const input = document.createElement('input')
+      input.type = 'number'
+      input.required = required ?? false
+      if (spec.minimum !== undefined) input.min = String(spec.minimum)
+      if (spec.maximum !== undefined) input.max = String(spec.maximum)
+      input.step = spec.type === 'integer' ? '1' : 'any'
+      input.value = text
+      return input
+    }
+    function parsedNumber(text: string) {
+      const input = numericInput(text)
+      const error = text !== '' && input.value === '' ? t('Enter a valid number.', '请输入有效的数字。') : input.validationMessage
+      return { value: error || !Number.isFinite(input.valueAsNumber) ? undefined : input.valueAsNumber, error }
+    }
+    const parsed = parsedNumber(raw)
+    const changeNumber = (input: HTMLInputElement, text: string) => {
+      const next = parsedNumber(text)
+      input.setCustomValidity(next.error)
+      setDraft(text)
+      setValue(next.value)
+    }
+    control = <input id={id} type="text" role="spinbutton" inputMode={spec.type === 'integer' ? 'numeric' : 'decimal'}
+      required={required} value={raw} placeholder={String(spec.default ?? '')}
+      aria-valuemin={spec.minimum} aria-valuemax={spec.maximum} aria-valuenow={parsed.value} aria-invalid={!!parsed.error}
+      ref={input => { input?.setCustomValidity(parsed.error) }}
+      onChange={e => changeNumber(e.currentTarget, e.currentTarget.value)}
+      onKeyDown={e => {
+        if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+        const input = numericInput(raw)
+        const up = e.key === 'ArrowUp'
+        if (spec.type === 'number' && Number.isFinite(input.valueAsNumber)) {
+          // Native step="any" accepts decimals; its keyboard changes by one
+          // without snapping away the fractional part. stepUp itself rejects any.
+          const current = input.valueAsNumber
+          const minimum = spec.minimum ?? -Infinity
+          const maximum = spec.maximum ?? Infinity
+          const next = up ? current >= maximum ? current : Math.max(minimum, Math.min(maximum, current + 1))
+            : current <= minimum ? current : Math.min(maximum, Math.max(minimum, current - 1))
+          input.value = String(next)
+        } else {
+          input.step = '1'
+          if (up) input.stepUp()
+          else input.stepDown()
+        }
+        e.preventDefault()
+        changeNumber(e.currentTarget, input.value)
+      }} />
   } else {
     control = <input id={id} required={required} type="text" value={String(value ?? '')} placeholder={String(spec.default ?? '')}
       onChange={e => setValue(e.target.value || undefined)} />

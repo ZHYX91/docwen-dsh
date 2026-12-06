@@ -132,6 +132,52 @@ async function checkBrowser(host) {
     assert.equal(await pages.inputValue(), '2, 1', 'Valid page order must remain as entered after restoring the panel')
     await page.getByRole('button', { name: 'Remove', exact: true }).click()
     console.log('Browser: unfinished page numbers and native validation survive responsive panel remounts; corrections preserve order.')
+    step = 'retaining unfinished numeric options and their constraints across panel remounts'
+    await page.getByLabel('Local files').setInputFiles({ name: 'numeric-draft.pdf', mimeType: 'application/pdf', buffer: twoPagePdf() })
+    await page.getByRole('combobox', { name: /^Operation/ }).selectOption('convert.pdf.to_markdown')
+    const dpi = page.getByLabel('Render resolution (DPI)', { exact: true })
+    await dpi.fill('200')
+    await dpi.selectText()
+    await dpi.pressSequentially('2e')
+    await dpi.scrollIntoViewIfNeeded()
+    await capture(page, 'unfinished-number')
+    try {
+      await page.setViewportSize({ width: 900, height: 780 })
+      await openPanel(page)
+      await dpi.waitFor({ state: 'visible' })
+      assert.equal(await dpi.inputValue(), '2e', 'The literal unfinished exponent must survive a panel remount')
+      assert.equal(await dpi.evaluate(input => input.form.checkValidity()), false)
+      await dpi.scrollIntoViewIfNeeded()
+      await capture(page, 'unfinished-number-restored')
+      await dpi.fill('-')
+    } finally { await page.setViewportSize({ width: 1600, height: 1000 }) }
+    await openPanel(page)
+    assert.equal(await dpi.inputValue(), '-', 'An unfinished sign must also remain a draft')
+    assert.equal(await dpi.evaluate(input => input.form.checkValidity()), false)
+    // Empty is an intentional default. Whitespace and unfinished signs/exponents
+    // remain invalid; an invalid edit must not become a valid empty field.
+    for (const [text, valid] of [['', true], [' ', false], ['+2', false], ['2e', false], ['-', false],
+      ['71', false], ['601', false], ['200.5', false], ['72', true], ['600', true], ['2e2', true]]) {
+      await dpi.fill(text)
+      assert.equal(await dpi.evaluate(input => input.validity.valid), valid, 'Numeric validation for ' + JSON.stringify(text))
+    }
+    for (const [text, key, expected] of [['', 'ArrowUp', '72'], ['200', 'ArrowUp', '201'],
+      ['200', 'ArrowDown', '199'], ['200.5', 'ArrowUp', '201'], ['200.5', 'ArrowDown', '200'],
+      ['70', 'ArrowUp', '72'], ['70', 'ArrowDown', '70'], ['601', 'ArrowUp', '601'], ['601', 'ArrowDown', '600']]) {
+      await dpi.fill(text)
+      await dpi.press(key)
+      assert.equal(await dpi.inputValue(), expected, 'Native-equivalent numeric stepping for ' + text + ' ' + key)
+    }
+    await dpi.fill('2e2')
+    await dpi.press('Control+ArrowUp')
+    assert.equal(await dpi.inputValue(), '2e2', 'Modified arrows must remain available to the host')
+    await dpi.fill('')
+    assert.equal(await dpi.evaluate(input => input.validity.valid), true, 'Deliberately clearing an optional number restores the default')
+    await dpi.fill('2e2')
+    await page.getByLabel('Recognize text (OCR)', { exact: true }).selectOption('false')
+    await runFromButton(page, host.sessionId, page.getByRole('button', { name: 'Run', exact: true }))
+    await page.getByRole('button', { name: 'Remove', exact: true }).click()
+    console.log('Browser: numeric raw drafts, invalid states, deliberate defaults, bounds and integer stepping remain intact; corrected exponent completed a real Core conversion.')
     step = 'exporting the historical reply with a discovered template'
     const action = page.getByRole('button', { name: 'Export Word…', exact: true })
     await action.click()
