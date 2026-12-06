@@ -50,7 +50,7 @@ export function FilePreview({ sessionId, item, t }: { sessionId: string; item: I
 export function Workbench({ binding, catalog, attachments, results, busy, t }: {
   binding: SessionBinding; catalog: Catalog; attachments: Attachment[]; results: Result[]; busy: boolean; t: Text
 }) {
-  const { items, path, selected, options, preview } = useSyncExternalStore(binding.subscribe, binding.snapshot).workbench
+  const { items, path, selected, options, optionDrafts, preview } = useSyncExternalStore(binding.subscribe, binding.snapshot).workbench
   const setPath = (path: string) => binding.updateWorkbench({ path })
   const setOptions = (options: Options) => binding.updateWorkbench({ options })
   const choices = catalog.capabilities.filter(cap => compatible(cap, items))
@@ -67,7 +67,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, t }: {
   function changeItems(next: Item[]) {
     const incompatible = selected && !catalog.capabilities.some(c => c.capability_id === selected && compatible(c, next))
     binding.updateWorkbench({ items: next,
-      ...(incompatible ? { selected: '', options: {} } : {}),
+      ...(incompatible ? { selected: '', options: {}, optionDrafts: {} } : {}),
       ...(!next.some(item => item.key === preview) ? { preview: '' } : {}) })
   }
   const attached = (id: string) => {
@@ -118,7 +118,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, t }: {
       </li>)}</ol>}
     {items.length > 0 && <form onSubmit={e => { e.preventDefault(); if (jobs.length) void binding.submit(jobs) }}>
       <label>{t('Operation', '操作')} <select aria-label={t('Operation', '操作')} value={operation?.capability_id ?? ''} onChange={e => {
-        binding.updateWorkbench({ selected: e.target.value, options: workbenchOptions(choices.find(c => c.capability_id === e.target.value)) })
+        binding.updateWorkbench({ selected: e.target.value, options: workbenchOptions(choices.find(c => c.capability_id === e.target.value)), optionDrafts: {} })
       }}><option value="">{t('Choose an operation…', '选择操作…')}</option>
         {choices.map(c => <option key={c.capability_id} value={c.capability_id}>{capName(c, t)}</option>)}
       </select></label>
@@ -128,7 +128,8 @@ export function Workbench({ binding, catalog, attachments, results, busy, t }: {
         <p>{t('Unavailable in this DocWen installation: ', '当前 DocWen 缺少可用操作：')}
           {pdfMerge ? missingRoutes.join(', ') : t('PDF merge','PDF 合并')}</p>}
       {operation && <div key={operation.capability_id}>
-        <OptionFields t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog}/>
+        <OptionFields t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog}
+          drafts={optionDrafts} setDrafts={optionDrafts => binding.updateWorkbench({ optionDrafts })}/>
         {items.length < (sourceSlot(operation)?.min_items ?? 1) && <p>{t('More source files are required.', '请再添加要处理的文件。')}</p>}
         <button type="submit" disabled={!jobs.length}>{jobs.length > 1 ? t('Run batch', '批量处理') : t('Run', '开始处理')}</button>
       </div>}

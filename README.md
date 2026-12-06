@@ -35,6 +35,8 @@ The default executable is `DocWenCLI.exe` on Windows and `DocWenCLI` on other sy
 
 The workbench initially selects separate image files and standard Markdown image links for Word imports when Core offers those options. You can change either setting before importing.
 
+Unfinished page numbers, numeric values and other array options stay in the current conversation when the panel changes width or is reopened. Correct any highlighted input before running the operation; resizing does not clear the draft or its validation message. Clear an optional numeric field completely to use the DocWen default; spaces and unfinished values such as `2e` remain invalid. Up and Down arrows adjust an unmodified numeric field within its declared bounds.
+
 ## File workbench
 
 Choose files first. The panel offers compatible operations reported by the installed Core. Options, templates, numbering schemes and optimizations come from the same installation.

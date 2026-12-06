@@ -1,11 +1,12 @@
 import type { Result, ResultPage } from './documents.js'
-import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type Options, type Reply } from './client-model.js'
+import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type OptionDrafts, type Options, type Reply } from './client-model.js'
 
 export interface WorkbenchDraft {
   items: Item[]
   path: string
   selected: string
   options: Options
+  optionDrafts: OptionDrafts
   preview: string
 }
 export interface ResultView {
@@ -35,10 +36,12 @@ interface State {
   workbench: WorkbenchDraft
   resultViews: Record<string, ResultView>
   exportOptions: Record<string, Options>
+  exportOptionDrafts: Record<string, OptionDrafts>
 }
 function initialState(): State {
   return { results: [], attachments: [], jobs: [], replies: [], active: null, running: false, stopping: false,
-    workbench: { items: [], path: '', selected: '', options: {}, preview: '' }, resultViews: {}, exportOptions: {} }
+    workbench: { items: [], path: '', selected: '', options: {}, optionDrafts: {}, preview: '' },
+    resultViews: {}, exportOptions: {}, exportOptionDrafts: {} }
 }
 function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job {
   // Retrying only needs input bytes for failed rows. Finished rows keep their display metadata.
@@ -76,6 +79,9 @@ export class SessionBinding {
   }
   updateExportOptions(scope: string, options: Options) {
     this.set({ exportOptions: { ...this.state.exportOptions, [scope]: options } })
+  }
+  updateExportOptionDrafts(scope: string, drafts: OptionDrafts) {
+    this.set({ exportOptionDrafts: { ...this.state.exportOptionDrafts, [scope]: drafts } })
   }
   private url(action: string, fields: Record<string, string> = {}, upload = false) {
     return api(this.sessionId, action, fields, upload)

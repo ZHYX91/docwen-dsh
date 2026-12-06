@@ -1,5 +1,5 @@
-import { useId } from 'react'
-import type { Catalog, Options, Schema, Text } from './client-model.js'
+import { useId, type ChangeEvent } from 'react'
+import type { Catalog, OptionDrafts, Options, Schema, Text } from './client-model.js'
 
 const labels: Record<string, [string, string]> = {
   template_name: ['Template', '模板'], proofread: ['Proofread the generated Word document', '校对生成的 Word 文档'],
@@ -43,7 +43,7 @@ function optionLabel(value: string | number, t: Text): string {
   }
   return key
 }
-function update(options: Options, key: string, value: unknown): Options {
+function update<Value>(options: Record<string, Value>, key: string, value: Value | undefined): Record<string, Value> {
   const next = { ...options }
   if (value === undefined) delete next[key]
   else next[key] = value
@@ -52,22 +52,26 @@ function update(options: Options, key: string, value: unknown): Options {
 
 interface Props {
   schema: Schema; options: Options; setOptions(next: Options): void; catalog: Catalog; t: Text
+  drafts: OptionDrafts; setDrafts(next: OptionDrafts): void
 }
-export function OptionFields({ schema, options, setOptions, catalog, t }: Props) {
+export function OptionFields({ schema, options, setOptions, catalog, t, drafts, setDrafts }: Props) {
   const fields = Object.entries(schema.properties ?? {}).filter(([key]) => key !== 'markdown_resource_bindings')
   return <>{fields.map(([key, spec]) => <Field key={key} name={key} spec={spec} required={schema.required?.includes(key)}
-    value={options[key]} setValue={value => setOptions(update(options, key, value))} catalog={catalog} t={t} />)}</>
+    value={options[key]} setValue={value => setOptions(update(options, key, value))}
+    draft={drafts[key]} setDraft={value => setDrafts(update(drafts, key, value))} catalog={catalog} t={t} />)}</>
 }
-function Field({ name, spec, value, setValue, catalog, required, t }: {
+function Field({ name, spec, value, setValue, catalog, required, t, draft, setDraft }: {
   name: string; spec: Schema; value: unknown; setValue(next: unknown): void; catalog: Catalog; required?: boolean; t: Text
+  draft?: string | OptionDrafts; setDraft(next: string | OptionDrafts | undefined): void
 }) {
   const id = useId()
   const label = fieldName(name, t)
   const automatic = t('DocWen default', '使用 DocWen 默认设置')
   if (spec.type === 'object') {
     return <fieldset><legend><label><input type="checkbox" checked={value !== undefined}
-      onChange={e => setValue(e.target.checked ? {} : undefined)} /> {label}</label></legend>
-      {value !== undefined && <OptionFields schema={spec} options={value as Options} setOptions={setValue} catalog={catalog} t={t} />}
+      onChange={e => { setDraft(undefined); setValue(e.target.checked ? {} : undefined) }} /> {label}</label></legend>
+      {value !== undefined && <OptionFields schema={spec} options={value as Options} setOptions={setValue} catalog={catalog} t={t}
+        drafts={typeof draft === 'object' ? draft : {}} setDrafts={setDraft} />}
     </fieldset>
   }
   let control
@@ -90,32 +94,92 @@ function Field({ name, spec, value, setValue, catalog, required, t }: {
       {choices.map(c => <option key={String(c.value)} value={String(c.value)}>{c.label}</option>)}
     </select>
     if (unavailable) feedback = <p id={id + '-unavailable'} role="status">{message}</p>
-  } else if (spec.type === 'array' && spec.items?.type === 'integer') {
-    control = <input id={id} type="text" required={required} placeholder={t('e.g. 1, 3, 4', '例如 1, 3, 4')}
-      defaultValue={Array.isArray(value) ? value.join(', ') : ''} onChange={e => {
-        const raw = e.currentTarget.value.trim()
-        const parts = raw.split(/[,，\s]+/)
-        const numbers = parts.map(Number)
-        const valid = !raw || (parts.every(part => /^\d+$/.test(part)) &&
-          numbers.every(n => Number.isSafeInteger(n) && n >= (spec.items?.minimum ?? 0)) && new Set(numbers).size === numbers.length)
-        e.currentTarget.setCustomValidity(valid ? '' : t('Enter unique whole page numbers.', '请输入不重复的整数页码。'))
-        setValue(raw && valid ? numbers : undefined)
-      }} />
   } else if (spec.type === 'array') {
-    control = <textarea id={id} required={required} defaultValue={value === undefined ? '' : JSON.stringify(value)}
-      onChange={e => {
-        const raw = e.currentTarget.value.trim()
-        try {
-          const list: unknown = raw ? JSON.parse(raw) : undefined
-          if (list !== undefined && !Array.isArray(list)) throw new Error()
-          e.currentTarget.setCustomValidity('')
-          setValue(list)
-        } catch { e.currentTarget.setCustomValidity(t('Enter a JSON array.', '请输入有效的 JSON 数组。')) }
-      }}/>
+    const integers = spec.items?.type === 'integer'
+    const raw = typeof draft === 'string' ? draft : value === undefined ? ''
+      : integers && Array.isArray(value) ? value.join(', ') : JSON.stringify(value)
+    const message = integers ? t('Enter unique whole page numbers.', '请输入不重复的整数页码。')
+      : t('Enter a JSON array.', '请输入有效的 JSON 数组。')
+    function parse(text: string): { value?: unknown[]; error: string } {
+      const trimmed = text.trim()
+      if (!trimmed) return { error: '' }
+      if (integers) {
+        const parts = trimmed.split(/[,，\s]+/)
+        const numbers = parts.map(Number)
+        return parts.every(part => /^\d+$/.test(part)) &&
+          numbers.every(n => Number.isSafeInteger(n) && n >= (spec.items?.minimum ?? 0)) && new Set(numbers).size === numbers.length
+          ? { value: numbers, error: '' } : { error: message }
+      }
+      try {
+        const list: unknown = JSON.parse(trimmed)
+        if (Array.isArray(list)) return { value: list, error: '' }
+      } catch { /* Keep incomplete JSON as a draft until the user corrects it. */ }
+      return { error: message }
+    }
+    const attributes = { id, required, value: raw,
+      ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => { element?.setCustomValidity(parse(raw).error) },
+      onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        const text = event.currentTarget.value
+        const parsed = parse(text)
+        event.currentTarget.setCustomValidity(parsed.error)
+        setDraft(text)
+        setValue(parsed.value)
+      } }
+    control = integers ? <input {...attributes} type="text" placeholder={t('e.g. 1, 3, 4', '例如 1, 3, 4')}/>
+      : <textarea {...attributes}/>
   } else if (spec.type === 'number' || spec.type === 'integer') {
-    control = <input id={id} type="number" min={spec.minimum} max={spec.maximum} step={spec.type === 'integer' ? 1 : 'any'}
-      required={required} value={typeof value === 'number' ? value : ''} placeholder={String(spec.default ?? '')}
-      onChange={e => setValue(Number.isFinite(e.target.valueAsNumber) ? e.target.valueAsNumber : undefined)} />
+    const raw = typeof draft === 'string' ? draft : typeof value === 'number' ? String(value) : ''
+    // A native number input exposes an empty value for visible drafts such as
+    // "2e". Keep the authored text, but use the browser's number implementation
+    // for syntax, bounds, integer steps and keyboard stepping.
+    function numericInput(text: string) {
+      const input = document.createElement('input')
+      input.type = 'number'
+      input.required = required ?? false
+      if (spec.minimum !== undefined) input.min = String(spec.minimum)
+      if (spec.maximum !== undefined) input.max = String(spec.maximum)
+      input.step = spec.type === 'integer' ? '1' : 'any'
+      input.value = text
+      return input
+    }
+    function parsedNumber(text: string) {
+      const input = numericInput(text)
+      const error = text !== '' && input.value === '' ? t('Enter a valid number.', '请输入有效的数字。') : input.validationMessage
+      return { value: error || !Number.isFinite(input.valueAsNumber) ? undefined : input.valueAsNumber, error }
+    }
+    const parsed = parsedNumber(raw)
+    const changeNumber = (input: HTMLInputElement, text: string) => {
+      const next = parsedNumber(text)
+      input.setCustomValidity(next.error)
+      setDraft(text)
+      setValue(next.value)
+    }
+    control = <input id={id} type="text" role="spinbutton" inputMode={spec.type === 'integer' ? 'numeric' : 'decimal'}
+      required={required} value={raw} placeholder={String(spec.default ?? '')}
+      aria-valuemin={spec.minimum} aria-valuemax={spec.maximum} aria-valuenow={parsed.value} aria-invalid={!!parsed.error}
+      ref={input => { input?.setCustomValidity(parsed.error) }}
+      onChange={e => changeNumber(e.currentTarget, e.currentTarget.value)}
+      onKeyDown={e => {
+        if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+        const input = numericInput(raw)
+        const up = e.key === 'ArrowUp'
+        if (spec.type === 'number' && Number.isFinite(input.valueAsNumber)) {
+          // Native step="any" accepts decimals; its keyboard changes by one
+          // without snapping away the fractional part. stepUp itself rejects any.
+          const current = input.valueAsNumber
+          const minimum = spec.minimum ?? -Infinity
+          const maximum = spec.maximum ?? Infinity
+          const next = up ? current >= maximum ? current : Math.max(minimum, Math.min(maximum, current + 1))
+            : current <= minimum ? current : Math.min(maximum, Math.max(minimum, current - 1))
+          input.value = String(next)
+        } else {
+          input.step = '1'
+          if (up) input.stepUp()
+          else input.stepDown()
+        }
+        e.preventDefault()
+        changeNumber(e.currentTarget, input.value)
+      }} />
   } else {
     control = <input id={id} required={required} type="text" value={String(value ?? '')} placeholder={String(spec.default ?? '')}
       onChange={e => setValue(e.target.value || undefined)} />

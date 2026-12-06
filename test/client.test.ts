@@ -286,9 +286,10 @@ test('a remounted panel can submit its original ordered files and options only i
   let notifications = 0
   const unmount = binding.subscribe(() => { notifications++ })
   binding.updateWorkbench({ items: [item('second.pdf'), source], path: 'unfinished/path', selected: merged.capability_id,
-    options: { pages: [3, 1], offset_range: '2-4' }, preview: source.key })
+    options: { pages: [3, 1], offset_range: '2-4' }, optionDrafts: { pages: '3, 1' }, preview: source.key })
   binding.updateResultView('saved', { expanded: true, sectionIndex: 2, imageId: 'picture' })
   binding.updateExportOptions('combined', { template_name: 'chosen-template', proofread: {} })
+  binding.updateExportOptionDrafts('combined', { wiki_links: '[{"unfinished":' })
   unmount()
   const before = notifications
   binding.updateResultView('saved', { sectionIndex: 1 })
@@ -298,10 +299,13 @@ test('a remounted panel can submit its original ordered files and options only i
   const remounted = binding.snapshot()
   assert.equal(remounted.workbench.path, 'unfinished/path')
   assert.equal(remounted.workbench.preview, source.key)
+  assert.deepEqual(remounted.workbench.optionDrafts, { pages: '3, 1' })
   assert.deepEqual(remounted.resultViews.saved, { expanded: true, sectionIndex: 1, imageId: 'picture' })
   assert.equal(remounted.exportOptions.combined.template_name, 'chosen-template')
+  assert.deepEqual(remounted.exportOptionDrafts.combined, { wiki_links: '[{"unfinished":' })
   assert.deepEqual(new SessionBinding('other').snapshot().workbench.items, [])
   assert.deepEqual(new SessionBinding('other').snapshot().resultViews, {})
+  assert.deepEqual(new SessionBinding('other').snapshot().exportOptionDrafts, {})
   let posted = false
   t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
     const query = new URL(address, 'http://test').searchParams
@@ -323,6 +327,8 @@ test('a remounted panel can submit its original ordered files and options only i
   assert.deepEqual(binding.snapshot().workbench.items, [], 'plugin disposal must release retained browser Files')
   assert.deepEqual(binding.snapshot().resultViews, {})
   assert.deepEqual(binding.snapshot().exportOptions, {})
+  assert.deepEqual(binding.snapshot().workbench.optionDrafts, {})
+  assert.deepEqual(binding.snapshot().exportOptionDrafts, {})
   binding.updateWorkbench({ items: [source] })
   assert.deepEqual(binding.snapshot().workbench.items, [], 'disposed bindings cannot reacquire draft files')
 })

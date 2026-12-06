@@ -19,7 +19,7 @@ const greenPng =
   'iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAE0lEQVR4nGNk+M+ABpjQBagrBAByrgELM2WLhgAAAABJRU5ErkJggg=='
 const docxMedia = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-function twoPagePdf() {
+export function twoPagePdf() {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
