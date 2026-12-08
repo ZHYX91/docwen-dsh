@@ -92,7 +92,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
   const definitions = new Map<string, string>()
   const images: (ImageReference & { reference?: string })[] = []
   const blocks: Span[] = []
-  const excluded: Span[] = []
+  const excluded: (Span & { inlineHtml?: boolean; linkLabel?: Span })[] = []
   function walk(node: Nodes) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
@@ -104,8 +104,13 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
           : { ...image, reference: node.identifier })
         excluded.push({ start, end })
       }
-      if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
-        excluded.push({ start, end })
+      if (node.type === 'link' || node.type === 'linkReference') {
+        const labelStart = node.children[0]?.position?.start.offset
+        const labelEnd = node.children.at(-1)?.position?.end.offset
+        const linkLabel = labelStart !== undefined && labelEnd !== undefined ? { start: labelStart, end: labelEnd } : undefined
+        excluded.push({ start, end, linkLabel })
+      } else if (node.type === 'inlineCode' || node.type === 'html') {
+        excluded.push({ start, end, inlineHtml: node.type === 'html' })
       }
       if (node.type === 'definition' && !definitions.has(node.identifier)) {
         definitions.set(node.identifier, imageDestination(markdown.slice(start, end), node))
@@ -116,18 +121,25 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
   walk(tree)
 
   // Inspect the Core-specific syntax only in authored text, outside code and ordinary links.
-  function visibleRange() {
+  function visibleRange(sizedImage = false) {
     let exclusion = 0
     return (start: number, end: number, blockStart: number) => {
       while (excluded[exclusion]?.end <= start) exclusion++
-      if (excluded[exclusion]?.start < end) return false
+      for (let i = exclusion; excluded[i]?.start < end; i++) {
+        const span = excluded[i]
+        if (span.end <= start) continue
+        // Until the suffix is masked, an angle destination can look like inline HTML.
+        const enclosedHtml = span.inlineHtml && start < span.start && span.end < end
+        const insideLabel = span.linkLabel && start >= span.linkLabel.start && end <= span.linkLabel.end
+        if (!sizedImage || (!enclosedHtml && !insideLabel)) return false
+      }
       let escape = start
       while (escape > blockStart && markdown[escape - 1] === '\\') escape--
       return (start - escape) % 2 === 0
     }
   }
   const wikiVisible = visibleRange()
-  const sizedVisible = visibleRange()
+  const sizedVisible = visibleRange(true)
   for (const block of blocks) {
     const text = markdown.slice(block.start, block.end)
     for (const match of text.matchAll(/(!?)\[\[([^[\]|\x00-\x1f]+)(?:\|([^[\]\x00-\x1f]*))?\]\]/gu)) {

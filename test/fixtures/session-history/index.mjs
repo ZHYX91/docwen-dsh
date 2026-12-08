@@ -108,6 +108,7 @@ export function apply(ctx) {
           '[source]: https://example.invalid/docwen-first', '', '[^1]: First reply note.', '',
           '![Markdown chart](figure\\#notes.png', ' =30x15)', '',
           '![[figure\\#notes.png|Wiki chart|20x10]]', '',
+          '![Angle chart](<a chart.png> =26x13)', '',
           '~~~text', 'A code example with an implicit end.',
         ].join('\n')
         const second = [

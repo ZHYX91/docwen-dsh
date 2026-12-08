@@ -62,6 +62,21 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
   ])
 })
 
+test('recognizes sized angle destinations and images within a link label', () => {
+  const angle = '![Chart](<a chart.png> =20x10)'
+  const badge = '![Badge](badge.png =21x11)'
+  const linked = '[' + badge + '](https://example.invalid/project)'
+  const literal = '<span title="' + badge + '">Literal HTML</span>'
+  const inlineCode = '`' + badge + '`'
+  const markdown = [angle, linked, literal, inlineCode].join('\n\n')
+  assert.deepEqual(imageTargets(markdown), [{ token: angle, url: 'a chart.png' }, { token: badge, url: 'badge.png' }])
+  const aliases = new Map([[angle, 'images/chart.png'], [badge, 'images/badge.png']])
+  const rendered = bindImagePaths(markdown, aliases)
+  assert.equal(rendered.markdown, ['![Chart](images/chart.png =20x10)',
+    '[![Badge](images/badge.png =21x11)](https://example.invalid/project)', literal, inlineCode].join('\n\n'))
+  assert.equal(sections(markdown)[0].draftMarkdown, ['Chart', '[Badge](https://example.invalid/project)', literal, inlineCode].join('\n\n'))
+})
+
 test('keeps image dimensions on an authored continuation line', () => {
   const first = '![Before](first.png\r\n =120x80)'
   const second = '![After](second.png =\n120x80)'

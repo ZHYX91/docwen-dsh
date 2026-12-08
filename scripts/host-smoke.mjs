@@ -160,7 +160,7 @@ export async function withInstalledHost(options, callback) {
       : await realpath(binary)
     await access(docwen)
     await mkdir(workspace)
-    for (const name of ['figure.png', 'figure#notes.png']) {
+    for (const name of ['figure.png', 'figure#notes.png', 'a chart.png']) {
       await writeFile(path.join(workspace, name), Buffer.from(bluePng, 'base64'))
     }
     const npm = await npmCli()
@@ -410,9 +410,10 @@ async function verifyHost({
   assert.match(combinedDocument, /First combined reply[\s\S]*Second combined reply/u)
   const drawingSizes = [...combinedDocument.matchAll(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/gu)]
     .map(([, width, height]) => [Number(width) / 9525, Number(height) / 9525])
-  assert.deepEqual(drawingSizes, [[30, 15], [20, 10]], 'Keep both authored image sizes')
+  assert.deepEqual(drawingSizes, [[30, 15], [20, 10], [26, 13]], 'Keep each authored image size')
   assert.match(combinedDocument, /descr="Markdown chart"/u)
   assert.match(combinedDocument, /descr="Wiki chart"/u)
+  assert.match(combinedDocument, /descr="Angle chart"/u)
   const combinedLinks = strFromU8(combinedWord['word/_rels/document.xml.rels'])
   assert.match(combinedLinks, /example\.invalid\/docwen-first/u)
   assert.match(combinedLinks, /example\.invalid\/docwen-second/u)
