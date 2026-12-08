@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { DocumentSection, Result, ResultFile } from './documents.js'
-import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
+import { api, available, EXPORT, json, resultItem, resultTime, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, hasUnconfirmedJobs, SessionBinding } from './client-session.js'
@@ -251,8 +251,10 @@ function ResultRow({ binding, result, inputActions, t }: {
   const primary = result.files.find(f => f.id === result.primary)
   const images = result.files.filter(f => ['image/png','image/jpeg','image/gif','image/webp','image/bmp'].includes(f.media))
   const image = images.find(f => f.id === imageId)
+  const timestamp = resultTime(result.created, t)
   return <li>
-    {primary ? <><Download binding={binding} result={result} file={primary}/>{' '}
+    {primary ? <><Download binding={binding} result={result} file={primary}/>
+      {timestamp && <> · <time dateTime={result.created}>{timestamp}</time></>}{' '}
       <button type="button" aria-expanded={expanded} onClick={() => binding.updateResultView(result.id, { expanded: !expanded })}>{t('Open result','打开结果')}</button></>
       : <span>{t('This saved result is incomplete. You can remove it.', '此结果不完整，无法打开，可以删除。')}</span>}{' '}
     <button type="button" onClick={() => setConfirm(!confirm)}>{t('Delete…','删除…')}</button>
@@ -260,7 +262,7 @@ function ResultRow({ binding, result, inputActions, t }: {
       <button type="button" onClick={() => { setConfirm(false); void binding.remove(result.id) }}>{t('Delete result', '确认删除')}</button>{' '}
       <button type="button" onClick={() => setConfirm(false)}>{t('Keep','保留')}</button></p>}
     {expanded && primary && <div>
-      <p>{result.label} · <time dateTime={result.created}>{new Date(result.created).toLocaleString()}</time></p>
+      <p>{result.label}</p>
       <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
       {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}><Download binding={binding} result={result} file={f}/></li>)}</ul>}
       {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}

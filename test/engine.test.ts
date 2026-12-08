@@ -5,8 +5,9 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 
-import { collectBundle, hash, readResult, snapshot } from '../src/documents.js'
+import { collectBundle, hash, readResult, readResultFile, snapshot } from '../src/documents.js'
 import { discoverMachine, runMachine, type ManagedProcess } from '../src/machine.js'
+import { MAX_DOCUMENT, MAX_RESULT } from '../src/limits.js'
 
 type Json = Record<string, unknown>
 const signal = new AbortController().signal
@@ -138,6 +139,56 @@ test('rejects a plan for a different capability before submitting it', async () 
     send({ id, result: { plan_id: 'plan.1', capability_id: 'convert.docx.to_markdown' } })
   }), 'validate.docx', [], 'staging', {}, signal), { code: 'docwen_incompatible' })
   assert.deepEqual(methods, ['capability/list', 'task/plan'])
+})
+
+test('validates the 96 MiB output budget independently of the 32 MiB input limit', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-output-budget-'))
+  const metadata = path.join(root, 'result.json')
+  const staging = path.join(root, 'absent-engine')
+  const destination = path.join(root, 'absent-output')
+  const bytes33 = MAX_DOCUMENT + 1024 * 1024
+
+  function result(sizes: number[]) {
+    const files = sizes.map((bytes, i) => ({
+      id: 'pdf-' + i, path: 'document-' + i + '.pdf', kind: 'document', media: 'application/pdf',
+      bytes, sha256: hash('metadata only'),
+    }))
+    const entries = files.map(({ id }, ordinal) => ({
+      artifact_id: id, ordinal, role: 'primary', preferred: ordinal === 0,
+    }))
+    return { id: 'de200000-0000-4000-8000-000000000000', label: 'Merged PDF', created: '2026-12-09T08:07:06.123Z',
+      warnings: [], primary: files[0].id, files, entries, relations: [] }
+  }
+
+  async function collect(sizes: number[]) {
+    const { files, entries, relations } = result(sizes)
+    const artifacts = files.map(({ id, path, kind, media, bytes, sha256 }) => ({
+      artifact_id: id, logical_path: path, suggested_name: path, locator: path, kind,
+      media_type: media, size_bytes: bytes, sha256,
+    }))
+    return collectBundle({
+      task_id: 'merge.1', bundle_id: 'bundle.1', schema: 'docwen.artifact_bundle.v3', layout_schema: 'docwen.artifact_layout.v1',
+      producer: { name: 'DocWen', machine_protocol: 'docwen.machine.v2', product_version: 'fixture' },
+      artifacts, entries, relations,
+    }, 'merge.1', staging, destination, 'application/pdf', signal)
+  }
+
+  try {
+    await writeFile(metadata, JSON.stringify(result([bytes33, MAX_RESULT - bytes33])))
+    const saved = await readResult(metadata)
+    assert.deepEqual(saved.files.map(file => file.bytes), [bytes33, MAX_RESULT - bytes33])
+    await assert.rejects(readResultFile(staging, saved.files[0], signal, MAX_DOCUMENT), { code: 'input_too_large' })
+    await assert.rejects(collect([bytes33]), { code: 'ENOENT' })
+
+    for (const sizes of [[MAX_RESULT + 1], [bytes33, MAX_RESULT - bytes33 + 1]]) {
+      await assert.rejects(collect(sizes), { code: 'result_too_large' })
+      await writeFile(metadata, JSON.stringify(result(sizes)))
+      await assert.rejects(readResult(metadata), { code: 'result_too_large' })
+    }
+    await assert.rejects(collect([-1]), /Invalid artifact type, digest or size/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('preserves every ordered resource entry, physical-page relation and nested file even without a preferred entry', async () => {

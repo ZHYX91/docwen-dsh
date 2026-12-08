@@ -48,7 +48,7 @@ Unfinished options stay with the current conversation when the panel is closed o
 
 ## Limits and saved files
 
-Choose up to 64 files per request, at most 32 MiB each and 96 MiB in total. Previews are limited to 2 MiB. Longer replies can still be exported within the document size limit. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
+Choose up to 64 input files per request, at most 32 MiB each and 96 MiB in total. The output can be up to 96 MiB per file and per result group. The 32 MiB per-file input limit also applies when reusing a saved result. Previews are limited to 2 MiB. Longer replies can still be exported within the document size limit. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
 
 After restarting the browser, select local files again. Closing a live session or unloading the plugin cancels its active work. When DocWen is still stopping, wait for the previous task to finish stopping before starting another. Saved files remain available through the panel until you remove them.
 

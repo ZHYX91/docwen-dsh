@@ -175,11 +175,11 @@ export class ResultStore {
     const last = candidates[scanned - 1]
     return { results, next: last && scanned < candidates.length ? `${last.time}:${last.id}` : undefined }
   }
-  async read(session: string, id: string, artifact: string, signal: AbortSignal) {
+  async read(session: string, id: string, artifact: string, signal: AbortSignal, inputLimit?: number) {
     const { result, files } = await this.get(session, id)
     const file = result.files.find((f) => f.id === artifact)
     if (!file) throw new Error('The selected artifact does not belong to this result.')
-    return { file, bytes: await readResultFile(files, file, signal) }
+    return { file, bytes: await readResultFile(files, file, signal, inputLimit) }
   }
   async remove(session: string, id: string) {
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')

@@ -5,11 +5,12 @@ import path from 'node:path'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as markdownText } from 'mdast-util-to-string'
 import type { Nodes } from 'mdast'
+import { DocWenIssue } from './issues.js'
 import { IMAGE_TYPES } from './media.js'
 import { DOCX, MARKDOWN, object, objects, text, type Input } from './machine.js'
 
 export { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
-import { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
+import { MAX_RESULT } from './limits.js'
 export {IMAGE_TYPES, IMAGE_MEDIA} from './media.js'
 export function hash(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -279,7 +280,7 @@ function describeFile(id: unknown, relative: unknown, media: unknown, digest: un
   if (typeof media !== 'string' || media.length > 255 || /[\x00-\x1f\x7f]/u.test(media) ||
       !/^[a-z\d!#$&^_.+-]+\/[a-z\d!#$&^_.+-]+(?:;.*)?$/iu.test(media) ||
       typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest) ||
-      typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_DOCUMENT ||
+      typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0 ||
       (kind !== undefined && kind !== 'document' && kind !== 'fragment' && kind !== 'resource')) {
     throw new Error('Invalid artifact type, digest or size.')
   }
@@ -309,11 +310,18 @@ function verifyPaths(paths: string[]): void {
 }
 
 function verifyFiles(files: ResultFile[]): void {
-  if (!files.length || files.length > MAX_FILES || new Set(files.map(file => file.id)).size !== files.length ||
-      files.reduce((sum, file) => sum + file.bytes, 0) > MAX_RESULT) {
-    throw new Error('Invalid or oversized result group.')
+  if (!files.length || files.length > MAX_FILES || new Set(files.map(file => file.id)).size !== files.length) {
+    throw new Error('Invalid result group.')
   }
   verifyPaths(files.map(file => file.path))
+}
+
+function verifyResultSize(files: ResultFile[]): void {
+  let total = 0
+  for (const { bytes } of files) {
+    total += bytes
+    if (total > MAX_RESULT) throw new DocWenIssue('result_too_large')
+  }
 }
 
 function graph(files: ResultFile[], rawEntries: unknown, rawRelations: unknown) {
@@ -413,6 +421,7 @@ export async function collectBundle(
       (expectedMedia === DOCX && files.length !== 1))) {
     throw new Error('DocWen did not return the expected primary document.')
   }
+  verifyResultSize(files)
 
   const sourceRoot = await realpath(staging)
   const destRoot = await realpath(destination)
@@ -439,7 +448,10 @@ export async function collectBundle(
   return { files, ...resultGraph }
 }
 
-export async function readResultFile(root: string, file: ResultFile, signal: AbortSignal): Promise<Buffer> {
+export async function readResultFile(
+  root: string, file: ResultFile, signal: AbortSignal, inputLimit?: number,
+): Promise<Buffer> {
+  if (inputLimit !== undefined && file.bytes > inputLimit) throw new DocWenIssue('input_too_large')
   const physicalRoot = await realpath(root)
   const locator = await fileWithin(physicalRoot, path.resolve(physicalRoot, portablePath(file.path)))
   const bytes = await readLimited(locator, file.bytes, signal)
@@ -463,5 +475,6 @@ export async function readResult(file: string): Promise<Result & { entries: Resu
   if (!files.some(f => f.id === primary)) throw new Error('Missing primary result file.')
   const savedGraph = graph(files, row.entries, row.relations)
   if (primary !== savedGraph.primary) throw new Error('Inconsistent primary result file.')
+  verifyResultSize(files)
   return { id, label, created, warnings, files, ...savedGraph }
 }

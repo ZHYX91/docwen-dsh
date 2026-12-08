@@ -26,6 +26,8 @@ const messages: Record<UiIssueCode, [string, string]> = {
   process_exit_unconfirmed: ['DocWen is still stopping. Wait before starting another task.', 'DocWen 仍在停止，请稍等再开始新任务。'],
   result_unconfirmed: ['DocWen could not confirm whether the file was saved.', '暂时无法确认文件是否已保存。'],
   input_too_large: ['The files exceed the size limit. Choose smaller files or split the batch.', '文件超出大小限制。请选择较小的文件，或分批处理。'],
+  result_too_large: ['The output exceeds the 96 MiB result limit. Try smaller documents or split the batch.',
+    '输出超出 96 MiB 的结果上限。请选择较小的文档，或分批处理。'],
   attachment_ambiguous: ['This attachment has several filenames. Choose the exact file from the list.', '这份附件有多个文件名，请从列表中选择所需的文件名。'],
   file_not_found: ['The file or result is no longer available. Choose it again.', '找不到这份文件或结果，请重新选择。'],
   file_access_denied: ['Harness cannot access this file. Choose an accessible file and try again.', 'Harness 无法访问这份文件。请选择有权访问的文件后重试。'],

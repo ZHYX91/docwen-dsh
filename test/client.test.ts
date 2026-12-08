@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { attachmentChoices, compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
+import { attachmentChoices, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
 
@@ -77,6 +77,34 @@ function delayed<T>() {
 }
 function result(id:string) { return {id, label:id, primary:'main', created:'2026-01-01', files:[], warnings:[]} }
 const exportJob = (id:string): Job => ({status:'queued',label:id,intent:{action:'export',messageIds:[id],options:{}}})
+test('same-named saved files keep distinct localized option and selection labels with their original IDs', () => {
+  const file = { path: 'Conversation.docx', bytes: 11, media: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: '' }
+  const results = [
+    { ...result('first'), label: 'Conversation reply', created: '2026-12-09T08:07:06.123Z', files: [{ ...file, id: 'word-a' }] },
+    { ...result('second'), label: 'Conversation reply', created: '2026-12-09T08:07:06.124Z', files: [{ ...file, id: 'word-b' }] },
+  ]
+  const english = (en: string) => en
+  const chinese = (_en: string, zh: string) => zh
+  const choices = results.map(saved => savedFileOption(saved, saved.files[0], english))
+  const items = choices.map(({ value }) => {
+    const [resultId, artifactId] = JSON.parse(value)
+    const saved = results.find(r => r.id === resultId)!
+    return resultItem(saved, saved.files.find(f => f.id === artifactId)!)
+  })
+  assert.notEqual(choices[0].label, choices[1].label)
+  assert.ok(choices[0].label.endsWith('.123') && choices[1].label.endsWith('.124'))
+  assert.deepEqual(choices.map(choice => choice.label), items.map(item => itemLabel(item, english)))
+  assert.deepEqual(results.map(saved => savedFileOption(saved, saved.files[0], chinese).label),
+    items.map(item => itemLabel(item, chinese)))
+  assert.notEqual(itemLabel(items[0], english), itemLabel(items[0], chinese))
+  assert.deepEqual(items.map(item => item.label), ['Conversation.docx', 'Conversation.docx'])
+  const request = wireIntent({ action: 'process', capabilityId: 'merge', options: {}, inputs: items })
+  assert.deepEqual(JSON.parse(String(request.body)).sources, [
+    { kind: 'result', resultId: 'first', artifactId: 'word-a' },
+    { kind: 'result', resultId: 'second', artifactId: 'word-b' },
+  ])
+})
+
 test('retry sends only failed rows, keeps successful files and preserves chronological results', async t => {
   const calls: { label: string; taskId: string }[] = []
   t.mock.method(globalThis,'fetch',async (address:string, init: RequestInit) => {

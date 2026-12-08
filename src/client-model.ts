@@ -49,7 +49,7 @@ export type Source =
   | { kind: 'workspace'; path: string }
   | { kind: 'attachment'; attachmentId: string; attachmentName: string }
   | { kind: 'result'; resultId: string; artifactId: string }
-export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: InputRole }
+export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: InputRole; resultCreated?: string }
 export interface Reply { id: string; label: string }
 export type Intent =
   | { action: 'export'; messageIds: string[]; options: Options }
@@ -79,8 +79,33 @@ export function attachmentChoices(attachments: Attachment[], t: Text) {
     return { ...attachment, value: attachmentKey(id, name), label }
   })
 }
+const resultTimeOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
+}
+const resultTimeFormats = {
+  en: new Intl.DateTimeFormat('en-US', resultTimeOptions),
+  zh: new Intl.DateTimeFormat('zh-CN', resultTimeOptions),
+}
+export function resultTime(created: string | undefined, t: Text): string | undefined {
+  if (!created) return
+  const date = new Date(created)
+  if (Number.isNaN(date.getTime())) return
+  return resultTimeFormats[t('en', 'zh') === 'zh' ? 'zh' : 'en'].format(date)
+}
+function savedFileLabel(path: string, created: string | undefined, t: Text): string {
+  const timestamp = resultTime(created, t)
+  return timestamp ? path + ' · ' + timestamp : path
+}
+export function savedFileOption(result: Result, file: ResultFile, t: Text) {
+  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.created, t) }
+}
+export function itemLabel(item: Item, t: Text): string {
+  return savedFileLabel(item.label, item.resultCreated, t)
+}
 export function resultItem(result: Result, file: ResultFile): Item {
-  return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, source: { kind: 'result', resultId: result.id, artifactId: file.id } }
+  return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, resultCreated: result.created,
+    source: { kind: 'result', resultId: result.id, artifactId: file.id } }
 }
 export function shifted<T>(values: T[], index: number, delta: number): T[] {
   const to = index + delta

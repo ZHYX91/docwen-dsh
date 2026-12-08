@@ -404,6 +404,7 @@ export class DocumentTasks {
         text(desc.resultId),
         text(desc.artifactId),
         signal,
+        limit,
       )
       name = result.file.path
       media = result.file.media
@@ -739,10 +740,10 @@ export class DocumentTasks {
           } = await perform(converter, [sources[index]], {}, PDF, false)
           if (collected.files.length !== 1 || collected.files[0].media !== PDF)
             throw new Error('A layout conversion returned an unexpected result.')
-          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal)
+          const otherBytes = sources.reduce((sum, source, i) => i === index ? sum : sum + source.bytes.length, 0)
+          const limit = Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)
+          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal, limit)
           sources[index] = { name: `layout-${index + 1}.pdf`, bytes, media: PDF }
-          if (sources.reduce((n, s) => n + s.bytes.length, 0) > MAX_RESULT)
-            throw new Error('Converted inputs exceed the merge size limit.')
           warnings.push(...stageWarnings)
         }
       }
