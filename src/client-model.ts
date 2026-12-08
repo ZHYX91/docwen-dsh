@@ -54,7 +54,8 @@ export interface Reply { id: string; label: string }
 export type Intent =
   | { action: 'export'; messageIds: string[]; options: Options }
   | { action: 'process'; capabilityId: string; options: Options; inputs: Item[] }
-export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled'; error?: string; taskId?: string; resultId?: string }
+export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled';
+  error?: string; taskId?: string; resultId?: string; exportScope?: string }
 
 export { fileMedia } from './media.js'
 export function identifier(): string {

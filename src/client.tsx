@@ -8,7 +8,7 @@ import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
 
 export const name = 'docwen-dsh-client'
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale', 'remote']
 interface Locale {
   getLocale(): { active: string }
   resolveText(value: { en: string; zh: string }): string
@@ -19,6 +19,7 @@ type Composer = { insertQuote(markdown: string): boolean }
 type View = Scope & { inputActions?: Composer }
 interface Client {
   locale: Locale
+  remote: { $on(event: 'api-session/removed', listener: (sessionId: string) => void): () => void }
   slots: {
     inject(slot: string, install: () => unknown): void
     register<Props>(definition: {
@@ -64,7 +65,7 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
   return <form onSubmit={e => {
     e.preventDefault()
     if (blocked) return
-    void binding.submit([{ label: replies.map(r => r.label).join(' · '), status: 'queued',
+    void binding.submit([{ label: replies.map(r => r.label).join(' · '), status: 'queued', exportScope: scope,
       intent: { action: 'export', messageIds: replies.map(r => r.id), options } }])
   }}>
     <fieldset disabled={state.running || !!state.active || state.connection.status !== 'ready'}>
@@ -150,7 +151,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
     return binding.watchStatus()
   }, [binding, open])
   const checkedTask = checkedTaskId ? state.jobs.find(job => job.taskId === checkedTaskId) : undefined
-  const job = checkedTask ?? state.jobs.find(job => job.intent.action === 'export' && job.intent.messageIds.includes(messageId))
+  const job = checkedTask ?? state.jobs.find(job => job.exportScope === 'reply:' + messageId)
   const unconfirmed = state.jobs.filter(job => job.status === 'uncertain')
   const canRetry = !state.running && !state.active && state.connection.status === 'ready'
   const result = job?.resultId ? state.results.find(r => r.id === job.resultId) : undefined
@@ -344,18 +345,28 @@ function Panel({ binding, locale, inputActions }: View) {
   </div>
 }
 export function apply(ctx: Client): void {
-  const sessions = new Map<string, WeakRef<SessionBinding>>()
-  const cleanup = new FinalizationRegistry<string>(key => { if (!sessions.get(key)?.deref()) sessions.delete(key) })
+  // The browser views may all unmount while the Host session still owns unsent inputs.
+  const sessions = new Map<string, SessionBinding>()
   const bind = (sessionId: string): Scope => {
-    let binding = sessions.get(sessionId)?.deref()
+    let binding = sessions.get(sessionId)
     if (!binding) {
       binding = new SessionBinding(sessionId)
-      sessions.set(sessionId, new WeakRef(binding))
-      cleanup.register(binding, sessionId)
+      sessions.set(sessionId, binding)
     }
     return { binding, locale: ctx.locale }
   }
-  ctx.effect(() => () => { sessions.forEach(ref => ref.deref()?.dispose()); sessions.clear() }, 'docwen-dsh: release session UI')
+  ctx.effect(() => {
+    const unsubscribe = ctx.remote.$on('api-session/removed', sessionId => {
+      const binding = sessions.get(sessionId)
+      sessions.delete(sessionId)
+      binding?.dispose()
+    })
+    return () => {
+      unsubscribe()
+      sessions.forEach(binding => binding.dispose())
+      sessions.clear()
+    }
+  }, 'docwen-dsh: release session UI')
   ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
     name: 'conversation.chat.assistant-actions', id: 'docwen-dsh-export', order: 30, inject: bind,
   }, ExportAction))

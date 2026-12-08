@@ -180,7 +180,7 @@ export class SessionBinding {
       this.pendingResultFetches--
     }
   }
-  refreshAttachments = async (signal: AbortSignal) => {
+  refreshAttachments = async (signal = AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(15_000)])) => {
     const sequence = ++this.attachmentSequence
     const isCurrent = () => !signal.aborted && !this.disposed && sequence === this.attachmentSequence
     try {

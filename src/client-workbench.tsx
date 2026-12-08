@@ -116,9 +116,11 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       <label>{t('Workspace file', '从当前项目添加文件')} <input value={path} placeholder={t('e.g. documents/report.docx', '例如 资料/报告.docx')}
         onChange={e => setPath(e.target.value)}/></label> <button type="submit" disabled={!path.trim()}>{t('Add', '添加')}</button>
     </form>
-    {attachments.length > 0 && <p><label>{t('Session attachment', '会话附件')} <select aria-label={t('Session attachment', '会话附件')} value="" onChange={e => attached(e.target.value)}>
-      <option value="">{t('Choose an attachment…', '选择附件…')}</option>
-      {attachments.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label></p>}
+    <p><label>{t('Session attachment', '会话附件')} <select aria-label={t('Session attachment', '会话附件')}
+      disabled={!attachments.length} value="" onChange={e => attached(e.target.value)}>
+      <option value="">{attachments.length ? t('Choose an attachment…', '选择附件…') : t('No attachments yet', '暂无会话附件')}</option>
+      {attachments.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>{' '}
+      <button type="button" onClick={() => void binding.refreshAttachments()}>{t('Refresh attachments', '刷新附件')}</button></p>
     {results.length > 0 && <p><label>{t('Saved file', '已有结果文件')} <select aria-label={t('Saved file', '已有结果文件')} value="" onChange={e => saved(e.target.value)}>
       <option value="">{t('Choose a result…', '选择结果…')}</option>
       {results.map(r => <optgroup key={r.id} label={r.label}>{r.files.map(f =>

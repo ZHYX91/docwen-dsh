@@ -280,6 +280,22 @@ async function checkBrowser(host) {
     if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     console.log('Browser: historical reply and two images exported through a discovered template.')
 
+    step = 'keeping combined exports separate from the single-reply dialog'
+    const replyForCombined = page.getByRole('button', { name: 'Export Word…', exact: true })
+    await replyForCombined.click()
+    const includeInCombined = dialog.getByRole('checkbox', { name: 'Include in combined export in the DocWen panel' })
+    await includeInCombined.check()
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await openPanel(page)
+    const combinedForm = page.getByRole('group', { name: 'Selected replies', exact: true })
+    const combinedResultId = await runFromButton(page, host.sessionId, combinedForm.getByRole('button', { name: 'Export Word', exact: true }))
+    await replyForCombined.click()
+    await dialog.getByRole('button', { name: 'Export Word', exact: true }).waitFor()
+    assert.equal(await dialog.locator('a[download][href*="resultId=' + combinedResultId + '"]').count(), 0,
+      'The single-reply dialog must not report a combined export as its own')
+    await includeInCombined.uncheck()
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+
     step = 'executing /docwen without a model'
     const editor = page.locator('[contenteditable=true][role=textbox]:visible')
     await editor.fill('/docwen help')
@@ -486,6 +502,40 @@ async function checkBrowser(host) {
     step = 'preserving unavailable options after catalog refresh'
     optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
     console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')
+    step = 'retaining a local upload and unfinished options before the first reply'
+    await page.getByRole('button', { name: 'New session', exact: true }).first().click()
+    await action.waitFor({ state: 'detached' })
+    await openPanel(page)
+    const blankPanel = page.locator('[data-docwen-panel]')
+    await Promise.all([
+      page.waitForRequest(request => new URL(request.url()).searchParams.get('action') === 'attachments'),
+      blankPanel.getByRole('button', { name: 'Refresh attachments', exact: true }).click(),
+    ])
+    const draftFilename = 'unfinished-before-reply.md'
+    const draftText = 'Unsent browser-local file in a conversation with no replies.'
+    await blankPanel.getByLabel('Local files').setInputFiles({
+      name: draftFilename, mimeType: 'text/markdown', buffer: Buffer.from(draftText),
+    })
+    const blankOperation = blankPanel.getByRole('combobox', { name: 'Operation', exact: true })
+    await blankOperation.selectOption('convert.markdown_source.to_docx')
+    await blankPanel.getByLabel('Workspace file', { exact: true }).fill('unfinished/path.md')
+    await showMoreOptions(blankPanel)
+    const removeNumbering = blankPanel.getByLabel('Remove heading numbering', { exact: true })
+    await removeNumbering.selectOption('false')
+    await page.locator('[data-session-panel-toggle]:visible').click()
+    await blankPanel.waitFor({ state: 'detached' })
+    const blankHeap = await page.context().newCDPSession(page)
+    try { await blankHeap.send('HeapProfiler.collectGarbage') } finally { await blankHeap.detach() }
+    await openPanel(page)
+    assert.equal(await blankOperation.inputValue(), 'convert.markdown_source.to_docx')
+    assert.equal(await blankPanel.getByLabel('Workspace file', { exact: true }).inputValue(), 'unfinished/path.md')
+    await showMoreOptions(blankPanel)
+    assert.equal(await removeNumbering.inputValue(), 'false')
+    const retainedFile = blankPanel.getByRole('listitem').filter({ hasText: draftFilename })
+    await retainedFile.getByRole('button', { name: 'Preview', exact: true }).click()
+    await retainedFile.locator('pre').filter({ hasText: draftText }).waitFor()
+    assert.equal(await retainedFile.locator('pre').innerText(), draftText)
+    console.log('Browser: the empty conversation kept its exact local file and draft options through unmounting and GC.')
   } catch (error) {
     if (page) await capture(page, 'failure').catch(() => {})
     const alerts = page ? await page.locator('[role=alert]:visible').allTextContents().catch(() => []) : []
