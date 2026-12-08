@@ -188,6 +188,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
         {job && <p role="status">{checkedTask && <>{checkedTask.label} · </>}{statusText(job, t)} {job.error && issueMessage(job.error, t)} {primary && result && <Download binding={binding} result={result} file={primary}/>}
           {job.status === 'running' && <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button>}
         </p>}
+        {primary && result && <ResultWarning result={result} t={t}/>}
       </>}
     </dialog>
   </div>
@@ -196,6 +197,11 @@ function statusText(job: Job, t: Text) {
   const statuses: Record<Job['status'], [string,string]> = { queued: ['Queued','等待中'], running: ['Running','处理中'],
     done: ['Completed','已完成'], failed: ['Failed','失败'], uncertain: ['Result not confirmed','结果未确认'], cancelled: ['Cancelled','已取消'] }
   return t(...statuses[job.status])
+}
+function ResultWarning({ result, t }: { result: Result; t: Text }) {
+  if (!result.warnings.length) return null
+  const code = result.warnings.includes('proofread_skipped') ? 'proofread_skipped' : 'saved_with_warnings'
+  return <p role="status">{issueMessage(code, t)}</p>
 }
 function Download({ binding, result, file }: { binding: SessionBinding; result: Result; file: ResultFile }) {
   return <a download style={{ overflowWrap: 'anywhere' }} href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
@@ -262,9 +268,7 @@ function ResultRow({ binding, result, inputActions, t }: {
       </select></label>}
       {image && <ResultPreview key={image.id} result={result} file={image} binding={binding} t={t}/>}
     </div>}
-    {primary && result.warnings.length > 0 && <p role="status">{issueMessage(
-      result.warnings.some(warning => warning === 'proofread_skipped' || warning === 'POSTPROCESS_PROOFREAD_SKIPPED')
-        ? 'proofread_skipped' : 'saved_with_warnings', t)}</p>}
+    {primary && <ResultWarning result={result} t={t}/>}
   </li>
 }
 function ResultPreview({ result, file, binding, t }: { result: Result; file: ResultFile; binding: SessionBinding; t: Text }) {

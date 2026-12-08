@@ -294,6 +294,14 @@ async function checkBrowser(host) {
     assert.equal(await dialog.locator('a[download][href*="resultId=' + combinedResultId + '"]').count(), 0,
       'The single-reply dialog must not report a combined export as its own')
     await includeInCombined.uncheck()
+    step = 'showing a proofreading warning beside the saved export'
+    await showMoreOptions(dialog)
+    for (const label of ['Check paired symbols', 'Check symbol usage', 'Check common typos', 'Check sensitive words']) {
+      await dialog.getByLabel(label, { exact: true }).selectOption('false')
+    }
+    const skippedProofread = await runFromButton(page, host.sessionId, dialog.getByRole('button', { name: 'Export Word', exact: true }))
+    await dialog.locator('a[download][href*="resultId=' + skippedProofread + '"]').waitFor()
+    await dialog.getByText('The file was saved without proofreading.', { exact: false }).waitFor()
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
     step = 'executing /docwen without a model'

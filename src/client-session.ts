@@ -93,7 +93,7 @@ export class SessionBinding {
   private stopStatusPoll?: () => void
   private disposed = false
   private lifecycle = new AbortController()
-  private request?: AbortController
+  private request?: { controller: AbortController; dispatched: boolean }
   private loading?: Promise<void>
   constructor(readonly sessionId: string) {}
   snapshot = () => this.state
@@ -272,9 +272,9 @@ export class SessionBinding {
         if (this.state.stopping) { queue[index] = cancelledBeforeDispatch(); continue }
         const previousId = retry ? queue[index].taskId : undefined
         const taskId = previousId ?? identifier()
-        const request = new AbortController()
+        const request = { controller: new AbortController(), dispatched: false }
         this.request = request
-        const signal = AbortSignal.any([this.lifecycle.signal, request.signal])
+        const signal = AbortSignal.any([this.lifecycle.signal, request.controller.signal])
         queue[index] = { ...queue[index], taskId, status: 'running' }
         this.set({ jobs: [...queue], busyId: taskId })
         try {
@@ -288,6 +288,7 @@ export class SessionBinding {
           if (!result) {
             signal.throwIfAborted()
             const { body, multipart } = wireIntent(queue[index].intent)
+            request.dispatched = true
             result = await json<Result>(this.url('run', { taskId }, multipart), {
               method: 'POST', headers: multipart ? { 'x-docwen-dsh': '1' } : { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
               body, signal,
@@ -324,11 +325,15 @@ export class SessionBinding {
     const taskId = this.state.busyId ?? this.state.active?.id
     if (!taskId || this.state.stopping) return
     this.set({ stopping: true })
+    if (this.request && !this.request.dispatched) {
+      this.request.controller.abort()
+      return
+    }
     try {
       const result = await this.post('cancel', { taskId })
       if (!result.ok) {
         // The upload may still be arriving at the host, before a task is registered.
-        if (this.state.busyId === taskId) this.request?.abort()
+        if (this.state.busyId === taskId) this.request?.controller.abort()
         await this.refreshResults()
       }
       this.setError('request')

@@ -119,6 +119,7 @@ test('a lost export and unavailable readback keep the exact attempt until it is 
   const checking = delayed<void>()
   const interruptedRead = delayed<Response>()
   let resultReads = 0
+  let serverCancellations = 0
   t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
     const query = new URL(address, 'http://test').searchParams
     switch (query.get('action')) {
@@ -132,7 +133,7 @@ test('a lost export and unavailable readback keep the exact attempt until it is 
         }
         return Response.json({}, { status: 404 })
       }
-      case 'cancel': return Response.json({ ok: false })
+      case 'cancel': serverCancellations++; return Response.json({ ok: true })
       case 'list': return Response.json({ results: [] })
       case 'run': {
         const taskId = query.get('taskId')!
@@ -154,6 +155,7 @@ test('a lost export and unavailable readback keep the exact attempt until it is 
   await binding.cancel()
   interruptedRead.resolve(Response.json({}, { status: 503 }))
   await firstCheck
+  assert.equal(serverCancellations, 0, 'Interrupting a readback must not cancel the task ID at the host')
   await binding.submit([exportJob('new-reply')])
   assert.equal(posts.length, 2)
   assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'failed'])
