@@ -802,6 +802,82 @@ test('multipart basenames remain distinct in Markdown and support standard escap
   }
 })
 
+test('reply and Markdown conversions resolve URI path decorations without losing literal filename characters', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-uri-paths-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const note = '/workspace/note.md'
+  const images = new Map([
+    ['/workspace/images/cover.png', Buffer.from('cover')],
+    ['/workspace/images/chart.png', Buffer.from('chart')],
+    ['/workspace/images/Scan#Q?.png', Buffer.from('escaped')],
+    ['/workspace/images/Wiki #?.png', Buffer.from('wiki')],
+  ])
+  let markdown = Buffer.from([
+    '![Center](images/cover.png#center)',
+    '![Width](images/chart.png?width=640#caption)',
+    '![Literal](images/Scan%23Q%3F.png?cache=1)',
+    '![[images/Wiki #?.png]]',
+  ].join('\n'))
+  const reads: string[] = []
+  const stat = (file: string) => {
+    const data = file === note ? markdown : images.get(file)
+    assert.ok(data, 'Unexpected workspace request: ' + file)
+    return { absolutePath: file, version: 'fixture', bytes: data.byteLength, data }
+  }
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+  service.ports.workspaceFiles.stat = async (_scope, file) => stat(file)
+  service.ports.workspaceFiles.readBytes = async (_scope, file) => {
+    reads.push(file)
+    return { ...stat(file), offset: 0, eof: true }
+  }
+  service.ports.sessionQuery.readSession = async () => ({ events: [
+    { type: 'turn/start' },
+    { type: 'assistant/message', surfaceOp: 'append',
+      data: { message: { id: 'reply', content: [{ type: 'text', text: markdown.toString() }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  function convert(action: 'export' | 'process') {
+    const body = action === 'export' ? { action, messageIds: ['reply'] } : {
+      action, capabilityId: EXPORT, sources: [{ kind: 'workspace', path: 'note.md' }],
+    }
+    return dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=run', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+      body: JSON.stringify(body),
+    }))
+  }
+  try {
+    for (const action of ['process', 'export'] as const) {
+      const response = await convert(action)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      assert.deepEqual(reads.splice(0), [...(action === 'process' ? [note] : []), ...images.keys()])
+      const assets = Array.from({ length: images.size }, (_, i) => action === 'process'
+        ? 'images/asset-' + (i + 2) + '.png' : 'images/image-' + (i + 1) + '.png')
+      assert.deepEqual(plannedInputNames.at(-1), [action === 'process' ? 'note.md' : 'Conversation.md', ...assets])
+      const word = await service.store.read('s', result.id, result.primary, signal)
+      const rendered = ['Center', 'Width', 'Literal', ''].map((alt, i) => '![' + alt + '](' + assets[i] + ')').join('\n')
+      assert.equal(word.bytes.toString(), rendered + 'coverchartescapedwiki')
+    }
+
+    for (const url of ['?width=640', '%2Foutside.png?width=640', '%2e%2e/outside.png#center', 'https://example.test/cover.png#center']) {
+      markdown = Buffer.from('![](' + url + ')')
+      for (const action of ['process', 'export'] as const) {
+        const rejected = await convert(action)
+        assert.equal(rejected.status, 422)
+        assert.equal((await rejected.json()).code, 'linked_image_unavailable')
+        assert.deepEqual(reads.splice(0), action === 'process' ? [note] : [])
+      }
+    }
+    assert.equal(plannedInputNames.length, 2)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a cancellation received before task registration rejects the later run for that conversation and ID', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-early-'))
   const { service } = harness(root, 'ok')

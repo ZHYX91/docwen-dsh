@@ -198,8 +198,9 @@ interface ResolvedImage {
 export function relativeImagePath(url: string): string {
   // A URI scheme belongs to the authored URL. A percent-encoded colon in a filename does not.
   if (/^[a-z][a-z\d+.\-]*:/iu.test(url)) throw new DocWenIssue('linked_image_unavailable')
+  const authoredPath = url.split(/[?#]/u, 1)[0]
   let decoded
-  try { decoded = decodeURIComponent(url.replace(/%(?![a-f\d]{2})/giu, '%25')).replaceAll('\\', '/') }
+  try { decoded = decodeURIComponent(authoredPath.replace(/%(?![a-f\d]{2})/giu, '%25')).replaceAll('\\', '/') }
   catch { throw new DocWenIssue('linked_image_unavailable') }
   if (!decoded || /^(?:[a-z]:)?\//iu.test(decoded) || /[\x00-\x1f]/u.test(decoded))
     throw new DocWenIssue('linked_image_unavailable')
