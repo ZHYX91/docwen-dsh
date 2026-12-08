@@ -53,7 +53,7 @@ import {
   type ManagedProcess,
 } from './machine.js'
 import { fileMedia } from './media.js'
-import { DocWenIssue } from './issues.js'
+import { DocWenIssue, permissionDenied, type IssueCode } from './issues.js'
 import { parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
@@ -95,6 +95,10 @@ function attachmentName(item: Admitted): string {
   return 'image-' + hash(text(ref.attachmentId)).slice(0, 12) + extension
 }
 
+function executableIssue(error: unknown, fallback: IssueCode) {
+  return new DocWenIssue(permissionDenied(error) ? 'docwen_permission_denied' : fallback)
+}
+
 export class DocumentTasks {
   private running = new Map<string, Operation>()
   private awaitingExit = new Set<{ session: string; id: string; error: UnconfirmedExit; work?: string }>()
@@ -120,12 +124,13 @@ export class DocumentTasks {
     return session.events
   }
   private async child(cwd: string, signal: AbortSignal) {
-    const bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal).catch(error => {
+    let bin: string
+    try {
+      bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
+    } catch (error) {
       signal.throwIfAborted()
-      const code = (error as NodeJS.ErrnoException | undefined)?.code
-      if (code === 'EACCES' || code === 'EPERM') throw new DocWenIssue('file_access_denied')
-      throw new DocWenIssue('docwen_not_found')
-    })
+      throw executableIssue(error, 'docwen_not_found')
+    }
     signal.throwIfAborted()
     try {
       return this.ports.subprocess.spawn({
@@ -134,20 +139,25 @@ export class DocumentTasks {
         graceMs: 3000,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       })
-    } catch {
+    } catch (error) {
       signal.throwIfAborted()
-      throw new DocWenIssue('docwen_unavailable')
+      throw executableIssue(error, 'docwen_unavailable')
     }
   }
   async catalog(id: string, caller: AbortSignal) {
     const control = new AbortController()
-    const signal = AbortSignal.any([caller, control.signal, this.closing.signal, AbortSignal.timeout(60_000)])
+    const deadline = AbortSignal.timeout(60_000)
+    const signal = AbortSignal.any([caller, control.signal, this.closing.signal, deadline])
     signal.throwIfAborted()
     if (this.probes.size >= 4) throw new Busy('DocWen is checking other installations. Try again shortly.')
     const probe = this.probeCatalog(id, signal)
     this.probes.set(probe, { session: id, control })
     try {
       return await probe
+    } catch (error) {
+      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
+        throw new DocWenIssue('docwen_connection_timeout')
+      throw error
     } finally {
       this.probes.delete(probe)
     }
@@ -186,12 +196,21 @@ export class DocumentTasks {
     await this.scope(id, signal)
     return this.store.list(id, signal, before)
   }
-  async preview(id: string, messageId: string, signal: AbortSignal) {
+  private async replyMarkdown(id: string, messageId: string, signal: AbortSignal) {
     await this.scope(id, signal)
-    const { markdown } = completedReply(await this.events(id), messageId)
-    if (Buffer.byteLength(markdown) > MAX_PREVIEW)
-      throw new Error('The reply exceeds the 2 MiB preview limit.')
-    return { markdown, images: imageTargets(markdown).map((image) => image.url) }
+    const events = await this.events(id)
+    signal.throwIfAborted()
+    return completedReply(events, messageId).markdown
+  }
+  async replyInfo(id: string, messageId: string, signal: AbortSignal) {
+    const markdown = await this.replyMarkdown(id, messageId, signal)
+    const label = markdown.trimStart().slice(0, 75).split(/\r?\n/, 1)[0] || messageId
+    return { label, previewAvailable: Buffer.byteLength(markdown) <= MAX_PREVIEW }
+  }
+  async preview(id: string, messageId: string, signal: AbortSignal) {
+    const markdown = await this.replyMarkdown(id, messageId, signal)
+    if (Buffer.byteLength(markdown) > MAX_PREVIEW) throw new DocWenIssue('reply_preview_too_large')
+    return { markdown, imageCount: imageTargets(markdown).length }
   }
   async attachments(id: string, signal: AbortSignal) {
     await this.scope(id, signal)

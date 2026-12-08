@@ -2,6 +2,11 @@ const messages = {
   docwen_not_found: 'DocWen was not found on the computer running Harness.',
   docwen_incompatible: 'This version of DocWen cannot connect to the plugin.',
   docwen_unavailable: 'DocWen was found but could not be started or contacted.',
+  docwen_permission_denied: 'Harness does not have permission to run DocWen.',
+  docwen_connection_timeout: 'DocWen did not respond to the connection check in time.',
+  reply_unavailable: 'The selected reply is not available to export in this conversation.',
+  reply_preview_too_large: 'The reply exceeds the 2 MiB preview limit.',
+  preview_too_large: 'The file exceeds the 2 MiB preview limit.',
   task_busy: 'A document task is already occupying this conversation. Try again when it finishes.',
   process_exit_unconfirmed: 'DocWen is still closing. Check saved results before trying again.',
   result_unconfirmed: 'Check the saved results before trying again.',
@@ -24,6 +29,11 @@ export class DocWenIssue extends Error {
   }
 }
 
+export function permissionDenied(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EACCES' || code === 'EPERM'
+}
+
 export function documentIssue(error: unknown): DocWenIssue {
   if (error instanceof DocWenIssue) return error
   if (error instanceof SyntaxError) return new DocWenIssue('invalid_request')
@@ -37,6 +47,8 @@ export function documentIssue(error: unknown): DocWenIssue {
 
 export const issueStatus: Record<IssueCode, number> = {
   docwen_not_found: 404, docwen_incompatible: 409, docwen_unavailable: 503,
+  docwen_permission_denied: 403, docwen_connection_timeout: 504,
+  reply_unavailable: 404, reply_preview_too_large: 413, preview_too_large: 413,
   task_busy: 409, process_exit_unconfirmed: 409, result_unconfirmed: 409,
   input_too_large: 413, file_not_found: 404, file_access_denied: 403,
   invalid_request: 400, unsupported_operation: 422, session_unavailable: 404, linked_image_unavailable: 422,

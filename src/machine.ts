@@ -1,4 +1,4 @@
-import { DocWenIssue } from './issues.js'
+import { DocWenIssue, permissionDenied } from './issues.js'
 import type { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -116,13 +116,20 @@ async function withMachine<T>(
   child: ManagedProcess, signal: AbortSignal, work: (session: Session) => Promise<T>,
 ): Promise<T> {
   const { stdin: input, stdout: output } = child
-  const done = child.done.catch(() => ({ exitCode: null }))
   let task: string | undefined
   let failed = true
   // Interrupt a pending frame read even if a broken child never closes its pipes.
   let interrupt!: (error: unknown) => void
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject })
   void interrupted.catch(() => {})
+  let launchDenied: DocWenIssue | undefined
+  const done = child.done.catch(error => {
+    if (permissionDenied(error)) {
+      launchDenied = new DocWenIssue('docwen_permission_denied')
+      interrupt(launchDenied)
+    }
+    return { exitCode: null }
+  })
   const abort = () => {
     if (task && input) {
       try { write(input, { id: 'cancel', method: 'task/cancel', params: { task_id: task } }) } catch { /* close below */ }
@@ -188,6 +195,7 @@ async function withMachine<T>(
         child.waitForExit(AbortSignal.timeout(6000)).catch(() => false), delay(6000, false, { ref: false }),
       ])
       if (!stopped) throw new UnconfirmedExit(child)
+      if (launchDenied && !signal.aborted) throw launchDenied
       if (!failed && (exit ?? await Promise.race([done, delay(500, null, { ref: false })]))?.exitCode !== 0) {
         throw new Error('DocWen did not exit cleanly.')
       }
@@ -215,10 +223,16 @@ async function resources(session: Session, kind: string): Promise<Json[]> {
   return objects((await session.call('resource/list', { kind })).resources)
 }
 
+async function documentCapabilities(session: Session): Promise<Json[]> {
+  const result = await session.call('capability/list', {})
+  // The structured route requires DocWen interchange formats that Harness cannot admit as inputs.
+  return objects(result.capabilities).filter(capability => capability.capability_id !== 'convert.markdown.to_docx')
+}
+
 export async function discoverMachine(child: ManagedProcess, signal: AbortSignal): Promise<MachineCatalog> {
   return withMachine(child, signal, async session => ({
     ...(session.version ? { version: session.version } : {}),
-    capabilities: objects((await session.call('capability/list', {})).capabilities),
+    capabilities: await documentCapabilities(session),
     templates: await resources(session, 'templates'),
     numberingSchemes: await resources(session, 'numbering-schemes'),
     optimizations: await resources(session, 'optimizations'),
@@ -230,8 +244,7 @@ export async function runMachine(
   signal: AbortSignal, onProgress?: (percent: number) => void,
 ): Promise<{ taskId: string; bundle: Json; diagnostics: Json[] }> {
   return withMachine(child, signal, async session => {
-    const discovery = await session.call('capability/list', {})
-    const capability = objects(discovery.capabilities).find(item => item.capability_id === capabilityId)
+    const capability = (await documentCapabilities(session)).find(item => item.capability_id === capabilityId)
     if (capability?.availability !== 'available' && capability?.availability !== 'limited') {
       throw new DocWenIssue('unsupported_operation', 'DocWen cannot run this operation in this installation.')
     }
@@ -249,10 +262,12 @@ export async function runMachine(
       capability_id: capabilityId, inputs, options,
       output: { staging_root: { kind: 'local_path', path: staging }, staging_policy: 'require_empty' },
     })
+    const planId = text(plan.plan_id)
+    if (!planId || plan.capability_id !== capabilityId) throw new DocWenIssue('docwen_incompatible')
     if (plan.requires_confirmation === true) throw new Error('This DocWen plan requires explicit confirmation.')
-    const accepted = await session.call('task/execute', { plan_id: text(plan.plan_id) })
-    if (accepted.state !== 'accepted') throw new Error('DocWen rejected the task.')
+    const accepted = await session.call('task/execute', { plan_id: planId })
     const taskId = text(accepted.task_id)
+    if (accepted.state !== 'accepted' || !taskId) throw new DocWenIssue('docwen_incompatible')
     session.accepted(taskId)
     let sequence = 0
     while (true) {

@@ -212,9 +212,28 @@ async function checkBrowser(host) {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.ok(await action.evaluate(element => document.activeElement === element), 'Escape must return focus to the reply action')
+    const replyInfoRoute = url => url.pathname === '/api/docwen-dsh' && url.searchParams.get('action') === 'reply'
+    const oversizedReply = async route => {
+      const response = await route.fetch()
+      const reply = await response.json()
+      await route.fulfill({ response, json: { ...reply, previewAvailable: false } })
+    }
+    await page.route(replyInfoRoute, oversizedReply)
+    try {
+      await action.click()
+      await dialog.getByText('This reply is too large to preview.', { exact: false }).waitFor()
+      const combined = dialog.getByRole('checkbox', { name: 'Include in combined export in the DocWen panel' })
+      await combined.check()
+      assert.ok(await combined.isChecked())
+      await combined.uncheck()
+      assert.ok(await dialog.getByRole('button', { name: 'Export Word', exact: true }).isEnabled())
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    } finally { await page.unroute(replyInfoRoute, oversizedReply) }
     await action.click()
-    await dialog.getByText('Source Markdown and referenced images', { exact: true }).click()
+    await dialog.getByText('Preview reply', { exact: true }).click()
     assert.match(await dialog.locator('pre').innerText(), /historic reply/i)
+    await dialog.getByText('2 images referenced in this reply', { exact: true }).waitFor()
     await showMoreOptions(dialog)
     await dialog.getByLabel('Template', { exact: true }).selectOption({ index: 1 })
     await capture(page, 'export-source-and-template')

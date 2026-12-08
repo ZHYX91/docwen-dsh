@@ -21,6 +21,7 @@ concurrency:
 jobs:
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +51,7 @@ jobs:
     name: Verify (${{ matrix.os }})
     needs: package
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -145,6 +147,7 @@ jobs:
       - name: Install and exercise the packaged plugin in a disposable DSH profile
         run: node scripts/host-smoke.mjs
       - name: Exercise the installed DSH session panel in Chromium
+        timeout-minutes: 12
         shell: pwsh
         env:
           DOCWEN_DSH_BROWSER_EVIDENCE: ${{ runner.temp }}/docwen-browser-evidence

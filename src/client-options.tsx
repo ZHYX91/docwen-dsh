@@ -101,6 +101,7 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
   if (resources || spec.enum || spec.type === 'boolean') {
     const choices = resources?.map(r => ({ value: r.id, label: r.name })) ?? spec.enum?.map(v => ({ value: v, label: optionLabel(v,t) }))
       ?? [{ value: true, label: t('On', '开启') }, { value: false, label: t('Off', '关闭') }]
+    const defaultLabel = choices.find(choice => choice.value === spec.default)?.label
     const unavailable = value !== undefined && !choices.some(choice => choice.value === value)
     const message = unavailable ? t('The selected option is unavailable. Choose an available option or DocWen default.',
       '已选项不可用。请选择可用选项或使用 DocWen 默认设置。') : ''
@@ -108,7 +109,7 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
       aria-invalid={unavailable} aria-describedby={unavailable ? id + '-unavailable' : undefined}
       ref={select => { select?.setCustomValidity(message) }}
       onChange={e => setValue(choices.find(choice => String(choice.value) === e.target.value)?.value)}>
-      <option value="">{automatic}{spec.default !== undefined ? ' (' + String(spec.default) + ')' : ''}</option>
+      <option value="">{automatic}{defaultLabel ? ' (' + defaultLabel + ')' : ''}</option>
       {unavailable && <option value={String(value)}>{t('Unavailable selection', '已选项不可用')}: {String(value)}</option>}
       {choices.map(c => <option key={String(c.value)} value={String(c.value)}>{c.label}</option>)}
     </select>

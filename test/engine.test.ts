@@ -72,14 +72,17 @@ test('reports the same 16 MiB limit before sending an oversized task plan', asyn
 test('discovers all resource catalogs through a negotiated session', async () => {
   const seen: string[] = []
   const catalog = await discoverMachine(peer(({ id, method, params }, send) => {
-    if (method === 'capability/list') return send({ id, result: { capabilities: [{ capability_id: 'validate.docx' }] } })
+    if (method === 'capability/list') return send({ id, result: { capabilities: [
+      { capability_id: 'validate.docx' }, { capability_id: 'convert.markdown.to_docx' },
+      { capability_id: 'convert.markdown_source.to_docx' },
+    ] } })
     assert.equal(method, 'resource/list')
     const { kind } = params as { kind: string }
     seen.push(kind)
     send({ id, result: { kind, resources: [{ id: kind }] } })
   }), signal)
   assert.deepEqual(seen, ['templates', 'numbering-schemes', 'optimizations'])
-  assert.deepEqual(catalog, { capabilities: [{ capability_id: 'validate.docx' }], templates: [{ id: 'templates' }],
+  assert.deepEqual(catalog, { capabilities: [{ capability_id: 'validate.docx' }, { capability_id: 'convert.markdown_source.to_docx' }], templates: [{ id: 'templates' }],
     numberingSchemes: [{ id: 'numbering-schemes' }], optimizations: [{ id: 'optimizations' }] })
 })
 
@@ -100,7 +103,7 @@ test('runs a discovered limited capability and preserves input order, public opt
         assert.deepEqual(params.inputs, pdfs)
         assert.deepEqual(pdfs.map(f => [f.logical_path, f.kind]), [['z.pdf', 'resource'], ['a.pdf', 'resource']])
         assert.deepEqual(params.options, {})
-        return respond({ plan_id: 'plan.1' })
+        return respond({ plan_id: 'plan.1', capability_id: id })
       }
       assert.equal(method, 'task/execute')
       respond({ state: 'accepted', task_id: 'task.1' })
@@ -120,6 +123,21 @@ test('does not dispatch a capability that became unavailable after earlier disco
     send({ id, result: { capabilities: [{ capability_id: 'validate.docx', availability: 'unavailable' }] } })
   }), 'validate.docx', [], 'staging', {}, signal), { code: 'unsupported_operation' })
   assert.deepEqual(ids, ['capability/list'])
+})
+
+test('rejects a plan for a different capability before submitting it', async () => {
+  const methods: unknown[] = []
+  await assert.rejects(runMachine(peer(({ id, method }, send) => {
+    methods.push(method)
+    if (method === 'capability/list') {
+      return send({ id, result: { capabilities: [
+        { capability_id: 'validate.docx', availability: 'available', options_schema: { properties: {} } },
+      ] } })
+    }
+    assert.equal(method, 'task/plan')
+    send({ id, result: { plan_id: 'plan.1', capability_id: 'convert.docx.to_markdown' } })
+  }), 'validate.docx', [], 'staging', {}, signal), { code: 'docwen_incompatible' })
+  assert.deepEqual(methods, ['capability/list', 'task/plan'])
 })
 
 test('preserves every ordered resource entry, physical-page relation and nested file even without a preferred entry', async () => {

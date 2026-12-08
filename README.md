@@ -19,15 +19,16 @@ Use DocWen in Harness Web to export a completed reply to Word, add a document se
 
 ### If the connection check fails
 
-- **DocWen was not found.** On the computer running Harness, make `DocWenCLI.exe` on Windows or `DocWenCLI` on Linux available on PATH. If the executable is elsewhere or was installed from source as `docwen`, set `DOCWEN_DSH_EXECUTABLE` to its full path before starting Harness. Restart Harness after changing its environment.
+- **DocWen was not found.** On the computer running Harness, make `DocWenCLI.exe` on Windows or `DocWenCLI` on Linux available on PATH. If the executable is elsewhere or was installed from source as `docwen`, set `DOCWEN_DSH_EXECUTABLE` to its full path before starting Harness. Confirm the account running Harness can open the executable. Restart Harness after changing its environment.
 - **This version of DocWen cannot connect.** Update DocWen to the version listed above and select **Check again**.
-- **DocWen could not start.** Try opening DocWen on the computer running Harness. Check that your account can run the executable.
+- **Harness cannot run DocWen.** Check that the account running Harness has permission to open the DocWen executable, then select **Check again**.
+- **DocWen could not start or respond.** Try opening DocWen on the computer running Harness, then select **Check again**.
 
 Install DocWen in the environment that runs Harness, with access to the files you want to process.
 
 ## Export your first reply to Word
 
-1. Under a completed reply, select **Export Word…**. Open **Source Markdown and referenced images** to preview what will go into the document.
+1. Under a completed reply, select **Export Word…**. If you want to look at the source first, open **Preview reply**.
 2. Select **Export Word**. To change the template or proofreading rules, open **More options** first.
 3. When **Completed** appears, select the filename to download it. You can also return to **Saved results** in the conversation’s **DocWen** panel.
 
@@ -47,7 +48,7 @@ Unfinished options stay with the current conversation when the panel is closed o
 
 ## Limits and saved files
 
-Choose up to 64 files per request, at most 32 MiB each and 96 MiB in total. Previews are limited to 2 MiB. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
+Choose up to 64 files per request, at most 32 MiB each and 96 MiB in total. Previews are limited to 2 MiB. Longer replies can still be exported within the document size limit. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
 
 After restarting the browser, select local files again. Closing a live session or unloading the plugin cancels its active work. When DocWen is still stopping, wait for the previous task to finish stopping before starting another. Saved files remain available through the panel until you remove them.
 

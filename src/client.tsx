@@ -72,28 +72,73 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
     </fieldset>
   </form>
 }
-interface Preview { markdown: string; images: string[] }
+interface ReplyInfo { label: string; previewAvailable: boolean }
+interface ReplyPreview { markdown: string; imageCount: number }
+
+function replyIssue(error: unknown, fallback: 'reply_lookup_failed' | 'reply_preview_failed') {
+  const code = requestIssue(error, fallback)
+  if (code === 'reply_unavailable' || code === 'session_unavailable') return code
+  return fallback === 'reply_preview_failed' && code === 'reply_preview_too_large' ? code : fallback
+}
+
+function ReplyExport({ binding, messageId, t }: { binding: SessionBinding; messageId: string; t: Text }) {
+  const state = useBinding(binding)
+  const [info, setInfo] = useState<ReplyInfo>()
+  const [infoError, setInfoError] = useState('')
+  const [previewRequested, setPreviewRequested] = useState(false)
+  const [preview, setPreview] = useState<ReplyPreview>()
+  const [previewError, setPreviewError] = useState('')
+  useEffect(() => {
+    const ctrl = new AbortController()
+    void json<ReplyInfo>(api(binding.sessionId, 'reply', { messageId }), { signal: ctrl.signal })
+      .then(value => { if (!ctrl.signal.aborted) setInfo(value) })
+      .catch(error => { if (!ctrl.signal.aborted) setInfoError(replyIssue(error, 'reply_lookup_failed')) })
+    return () => ctrl.abort()
+  }, [binding, messageId])
+  useEffect(() => {
+    if (!previewRequested) return
+    const ctrl = new AbortController()
+    void json<ReplyPreview>(api(binding.sessionId, 'preview', { messageId }), { signal: ctrl.signal })
+      .then(value => { if (!ctrl.signal.aborted) setPreview(value) })
+      .catch(error => { if (!ctrl.signal.aborted) setPreviewError(replyIssue(error, 'reply_preview_failed')) })
+    return () => ctrl.abort()
+  }, [binding, messageId, previewRequested])
+
+  const unavailable = infoError || (previewError === 'reply_unavailable' || previewError === 'session_unavailable' ? previewError : '')
+  if (unavailable) return <p role="alert">{issueMessage(unavailable, t)}</p>
+  if (!info) return <p role="status">{t('Checking this reply…','正在检查这条回复…')}</p>
+
+  const reply = { id: messageId, label: info.label }
+  const selected = state.replies.some(r => r.id === messageId)
+  return <>
+    {info.previewAvailable ? <details onToggle={event => {
+      if (event.currentTarget.open) setPreviewRequested(true)
+    }}>
+      <summary>{t('Preview reply','预览回复')}</summary>
+      {previewRequested && !preview && !previewError && <p role="status">{t('Loading preview…','正在读取预览…')}</p>}
+      {previewError && <p role="status">{issueMessage(previewError, t)}</p>}
+      {preview && <>
+        <pre style={previewStyle}>{preview.markdown}</pre>
+        {preview.imageCount > 0 && <p>{preview.imageCount === 1 ? t('1 image referenced in this reply', '这条回复引用了 1 张图片')
+          : t(`${preview.imageCount} images referenced in this reply`, `这条回复引用了 ${preview.imageCount} 张图片`)}</p>}
+      </>}
+    </details> : <p role="status">{issueMessage('reply_preview_too_large', t)}</p>}
+    <label><input type="checkbox" checked={selected} onChange={() => binding.toggle(reply)}/>
+      {t('Include in combined export in the DocWen panel', '加入 DocWen 会话面板的合编列表')}</label>
+    {state.catalog && state.connection.status !== 'failed' && <ExportForm binding={binding} catalog={state.catalog}
+      replies={[reply]} scope={'reply:' + messageId} t={t}/>}
+  </>
+}
+
 function ExportAction({ binding, locale, messageId }: Scope & { messageId: string }) {
   const t = useText(locale)
   const state = useBinding(binding)
   const [open, setOpen] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const dialogTitle = useId()
-  const [loaded, setLoaded] = useState<{ sessionId: string; messageId: string; value: Preview }>()
-  const preview = loaded?.sessionId === binding.sessionId && loaded?.messageId === messageId ? loaded.value : undefined
-  const [error, setError] = useState('')
   useEffect(() => {
-    setLoaded(undefined); setError('')
-    if (!open) return
-    const ctrl = new AbortController()
-    void binding.refreshCatalog()
-    void json<Preview>(api(binding.sessionId, 'preview', { messageId }), { signal: ctrl.signal })
-      .then(v => { if (!ctrl.signal.aborted) setLoaded({ sessionId: binding.sessionId, messageId, value: v }) })
-      .catch(e => { if (!ctrl.signal.aborted) setError(requestIssue(e)) })
-    return () => ctrl.abort()
-  }, [binding, open, messageId])
-  const selected = state.replies.some(r => r.id === messageId)
-  const reply = { id: messageId, label: preview?.markdown.trim().split('\n')[0].slice(0, 75) || messageId }
+    if (open) void binding.refreshCatalog()
+  }, [binding, open])
   const job = state.jobs.find(j => j.intent.action === 'export' && j.intent.messageIds.includes(messageId))
   const result = job?.resultId ? state.results.find(r => r.id === job.resultId) : undefined
   const primary = result?.files.find(f => f.id === result.primary)
@@ -111,18 +156,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
       </header>
       {open && <>
         <ClientStyles/>
-        {error && <p role="alert">{issueMessage(error, t)}</p>}
-        {preview && <>
-          <details><summary>{t('Source Markdown and referenced images','回复正文和图片')}</summary>
-            <pre style={previewStyle}>{preview.markdown}</pre>
-            {preview.images.length > 0 && <ul>{preview.images.map((image, i) => <li key={i}>{image}</li>)}</ul>}
-          </details>
-          <label><input type="checkbox" checked={selected} onChange={() => binding.toggle(reply)}/>
-            {t('Include in combined export in the DocWen panel', '加入 DocWen 会话面板的合编列表')}</label>
-          {state.catalog && state.connection.status !== 'failed' && <ExportForm binding={binding} catalog={state.catalog}
-            replies={[reply]} scope={'reply:' + messageId} t={t}/>}
-        </>}
-        {!preview && !error && <p role="status">{t('Loading reply…','正在读取回复…')}</p>}
+        <ReplyExport key={JSON.stringify([binding.sessionId, messageId])} binding={binding} messageId={messageId} t={t}/>
         {state.connection.status !== 'ready' && <ConnectionNotice connection={state.connection}
           retry={() => void binding.refreshCatalog(true)} t={t}/>}
         {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}

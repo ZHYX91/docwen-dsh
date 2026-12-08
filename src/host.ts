@@ -9,6 +9,7 @@ import { MARKDOWN, object, text, UnconfirmedExit } from './machine.js'
 import { ResultStore, sessionKey } from './result-store.js'
 import { DocumentTasks, type OpenInput, type TaskPorts } from './tasks.js'
 import { MAX_JSON, receiveUploads, TooLarge } from './uploads.js'
+import { MAX_PREVIEW } from './limits.js'
 
 const route = '/api/docwen-dsh'
 const noCache = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -184,6 +185,7 @@ export function routeHandler(tasks: DocumentTasks) {
       if (action === 'catalog') return json(await tasks.catalog(id, signal))
       if (action === 'list') return json(await tasks.list(id, signal, query.get('before') ?? undefined))
       if (action === 'attachments') return json(await tasks.attachments(id, signal))
+      if (action === 'reply') return json(await tasks.replyInfo(id, text(query.get('messageId')), signal))
       if (action === 'preview') return json(await tasks.preview(id, text(query.get('messageId')), signal))
       if (action === 'source-preview') {
         const item = await tasks.previewSource(id, Object.fromEntries(query), signal)
@@ -212,11 +214,13 @@ export function routeHandler(tasks: DocumentTasks) {
       }
       const file = result.files.find((f) => f.id === (query.get('artifactId') ?? result.primary))
       if (!file) return json({ error: 'Result file not found.' }, 404)
+      if (action === 'sections') {
+        if (file.media !== MARKDOWN) return json({ error: 'Choose a Markdown artifact.' }, 415)
+        if (file.bytes > MAX_PREVIEW) throw new DocWenIssue('preview_too_large')
+        const bytes = await readResultFile(files, file, signal)
+        return json(sections(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+      }
       const bytes = await readResultFile(files, file, signal)
-      if (action === 'sections')
-        return file.media === MARKDOWN
-          ? json(sections(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
-          : json({ error: 'Choose a Markdown artifact.' }, 415)
       return binary(new Uint8Array(bytes), file.media, file.path, query.get('inline') === '1' && bitmap(bytes, file.media))
     } catch (error) {
       const issue = error instanceof UnconfirmedExit ? new DocWenIssue('process_exit_unconfirmed')

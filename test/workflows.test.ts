@@ -114,7 +114,7 @@ test('cancels the accepted task and waits for the process range before returning
         reply({ capabilities: [{ capability_id: IMPORT, availability: 'available', options_schema: { properties: {} } }] })
         break
       case 'task/plan':
-        reply({ plan_id: 'plan' })
+        reply({ plan_id: 'plan', capability_id: IMPORT })
         break
       case 'task/execute':
         reply({ task_id: 'task', state: 'accepted' })

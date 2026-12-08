@@ -126,17 +126,17 @@ export function completedReply(events: Json[], messageId: string): { markdown: s
       const id = text(ref.attachmentId)
       images.set(id, ref)
       if (selected) {
-        if (!/^[A-Za-z0-9._:-]+$/u.test(id)) throw new Error('An attachment reference is invalid.')
+        if (!/^[A-Za-z0-9._:-]+$/u.test(id)) throw new DocWenIssue('reply_unavailable', 'An attachment reference is invalid.')
         paragraphs.push(`![Image](dsh-attachment:${id})`)
       }
     }
     if (selected) {
       const markdown = paragraphs.join('\n\n')
-      if (!markdown.trim()) throw new Error('The reply has no visible content.')
+      if (!markdown.trim()) throw new DocWenIssue('reply_unavailable', 'The reply has no visible content.')
       return { markdown, refs: [...images.values()] }
     }
   }
-  throw new Error('The selected reply is not a completed message in this conversation.')
+  throw new DocWenIssue('reply_unavailable', 'The selected reply is not a completed message in this conversation.')
 }
 
 interface ResolvedImage {

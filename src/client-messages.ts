@@ -1,14 +1,26 @@
 import { HttpFailure, type Text } from './client-model.js'
 import type { IssueCode } from './issues.js'
 
-type UiIssueCode = IssueCode | 'preview_too_large' | 'preview_failed' | 'sections_unavailable' | 'proofread_skipped' | 'saved_with_warnings'
+type UiIssueCode = IssueCode | 'preview_failed' | 'sections_unavailable' | 'reply_lookup_failed' | 'reply_preview_failed' | 'proofread_skipped' | 'saved_with_warnings'
 const messages: Record<UiIssueCode, [string, string]> = {
-  docwen_not_found: ['DocWen was not found on the computer running Harness. Follow the setup guide, then check again.',
-    '运行 Harness 的电脑上没有找到 DocWen。请按安装说明设置后重新检查。'],
+  docwen_not_found: ['DocWen was not found on the computer running Harness. Check that it is installed and can run, then select Check again.',
+    '运行 Harness 的电脑上没有找到 DocWen。请确认已安装、当前账号可以运行它，再点「重新检查」。'],
   docwen_incompatible: ['This version of DocWen cannot connect. Install a supported version, then check again.',
     '当前 DocWen 版本无法连接。请安装受支持的版本后重新检查。'],
   docwen_unavailable: ['DocWen could not start. Make sure it can run on the computer running Harness, then check again.',
     'DocWen 未能启动。请确认它能在运行 Harness 的电脑上打开，再重新检查。'],
+  docwen_permission_denied: ['Harness cannot run DocWen. Check the program’s run permissions, then select Check again.',
+    'Harness 没有权限运行 DocWen。请检查程序的运行权限，再点「重新检查」。'],
+  docwen_connection_timeout: ['DocWen took too long to respond. Make sure it can open on the computer running Harness, then select Check again.',
+    '等待 DocWen 响应超时。请确认它能在运行 Harness 的电脑上打开，再点「重新检查」。'],
+  reply_unavailable: ['This reply is unavailable for export. Choose a completed reply in this conversation.',
+    '这条回复无法导出。请选择当前会话中一条已完成的回复。'],
+  reply_preview_too_large: ['This reply is too large to preview. You can still export it to Word or include it in a combined export.',
+    '这条回复太长，无法预览。你仍可以导出为 Word，或将它加入合编列表。'],
+  reply_lookup_failed: ['Could not check this reply. Close and reopen the export window to try again.',
+    '暂时无法读取这条回复。请关闭导出窗口后重新打开。'],
+  reply_preview_failed: ['Could not load the preview. You can still export this reply to Word.',
+    '暂时无法预览。你仍可以把这条回复导出为 Word。'],
   task_busy: ['DocWen is busy. Try again after the current task finishes.', 'DocWen 正在处理任务，请稍后再试。'],
   process_exit_unconfirmed: ['DocWen is still stopping. Wait before starting another task.', 'DocWen 仍在停止，请稍等再开始新任务。'],
   result_unconfirmed: ['DocWen could not confirm the result. Check Saved results before retrying.',

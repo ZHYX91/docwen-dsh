@@ -9,6 +9,8 @@ import { test } from 'node:test'
 import { collectBundle, hash } from '../src/documents.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
 import { bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
+import { MAX_PREVIEW } from '../src/limits.js'
+import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
 import { receiveUploads } from '../src/uploads.js'
@@ -32,7 +34,8 @@ const cap = (id: string, sources: string[], many = false) => ({
   options_schema: { type: 'object', properties: {}, required: [] },
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
-  convert = cap('convert.ofd.to_pdf', [OFD])
+  convert = cap('convert.ofd.to_pdf', [OFD]),
+  exportWord = { ...cap(EXPORT, [MARKDOWN]), output_media_types: [DOCX] }
 
 test('discovers only real layout routes and prefers direct mixed merging', () => {
   assert.throws(() => layoutPlan([merge], [OFD, PDF]), /no Machine conversion/)
@@ -94,13 +97,13 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
             artifact_bundle_schema: 'docwen.artifact_bundle.v3',
           })
         case 'capability/list':
-          return reply({ capabilities: [merge, convert] })
+          return reply({ capabilities: [merge, convert, exportWord] })
         case 'resource/list':
           return reply({ resources: [] })
         case 'task/plan':
           task = r.params
           planned.push(task.capability_id)
-          return reply({ plan_id: 'p' })
+          return reply({ plan_id: 'p', capability_id: task.capability_id })
         case 'task/cancel':
           return reply({})
         case 'task/execute': {
@@ -118,7 +121,9 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
             }
           }
           const data = Buffer.concat(task.inputs.map((i) => readFileSync(i.locator.path)))
-          writeFileSync(path.join(task.output.staging_root.path, 'document.pdf'), data)
+          const isWord = task.capability_id === EXPORT
+          const name = isWord ? 'document.docx' : 'document.pdf'
+          writeFileSync(path.join(task.output.staging_root.path, name), data)
           return send({
             method: 'task/completed',
             params: {
@@ -139,12 +144,12 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
                   {
                     artifact_id: 'out',
                     kind: 'document',
-                    suggested_name: 'document.pdf',
-                    logical_path: 'document.pdf',
-                    locator: 'document.pdf',
+                    suggested_name: name,
+                    logical_path: name,
+                    locator: name,
                     size_bytes: data.length,
                     sha256: hash(data),
-                    media_type: PDF,
+                    media_type: isWord ? DOCX : PDF,
                   },
                 ],
                 entries: [{ artifact_id: 'out', preferred: true, ordinal: 0, role: 'primary' }],
@@ -196,6 +201,144 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
   cancel = () => service.closeSession('s')
   return { service, planned, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
 }
+
+test('connection classifies executable permissions and separates its deadline from caller cancellation', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-connection-'))
+  const { service } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const check = (signal?: AbortSignal) =>
+    dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=catalog', { signal }))
+  const resolveExecutable = service.ports.subprocess.resolveExecutable
+  try {
+    service.ports.subprocess.resolveExecutable = async () => {
+      throw Object.assign(new Error('private path'), { code: 'EACCES' })
+    }
+    let response = await check()
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).code, 'docwen_permission_denied')
+    service.ports.subprocess.resolveExecutable = resolveExecutable
+    service.ports.subprocess.spawn = () => {
+      throw Object.assign(new Error('private process'), { code: 'EPERM' })
+    }
+    response = await check()
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).code, 'docwen_permission_denied')
+
+    service.ports.subprocess.spawn = () => ({
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      done: Promise.reject(Object.assign(new Error('private process'), { code: 'EACCES' })),
+      terminate() {},
+      async waitForExit() { return true },
+    })
+    response = await check()
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).code, 'docwen_permission_denied')
+
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    const deadline = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 60_000 ? deadline.signal : timeout(ms))
+    service.ports.subprocess.resolveExecutable = async (_command, _env, signal) => {
+      deadline.abort(new DOMException('Deadline reached', 'TimeoutError'))
+      signal.throwIfAborted()
+      return 'docwen'
+    }
+    response = await check()
+    assert.equal(response.status, 504)
+    assert.equal((await response.json()).code, 'docwen_connection_timeout')
+    const caller = new AbortController()
+    caller.abort(new DOMException('Caller timed out', 'TimeoutError'))
+    response = await check(caller.signal)
+    assert.equal(response.status, 499)
+    assert.equal((await response.json()).code, 'request_cancelled')
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a completed reply beyond the preview limit can export alone or in a combined document', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-large-reply-'))
+  const { service } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const large = '# Large reply\n\n' + 'Word '.repeat(Math.ceil(MAX_PREVIEW / 5))
+  const small = 'Another reply'
+  const message = (id: string, value: string) => ({
+    type: 'assistant/message', surfaceOp: 'append',
+    data: { message: { id, content: [{ type: 'text', text: value }] } },
+  })
+  service.ports.sessionQuery.readSession = async (id) => ({ events: id === 's' ? [
+    { type: 'turn/start' }, message('large', large), message('small', small),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    { type: 'turn/start' }, message('unfinished', small),
+  ] : [] })
+  const endpoint = (action: string, id = 's') => 'http://test/api/docwen-dsh?sessionId=' + id + '&action=' + action
+  const exportReplies = (messageIds: string[]) => dispatch(new Request(endpoint('run'), {
+    method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'export', messageIds }),
+  }))
+  try {
+    const reply = await dispatch(new Request(endpoint('reply') + '&messageId=large'))
+    assert.equal(reply.status, 200)
+    assert.deepEqual(await reply.json(), { label: '# Large reply', previewAvailable: false })
+    const preview = await dispatch(new Request(endpoint('preview') + '&messageId=large'))
+    assert.equal(preview.status, 413)
+    assert.equal((await preview.json()).code, 'reply_preview_too_large')
+
+    const other = await dispatch(new Request(endpoint('reply', 'other') + '&messageId=large'))
+    const unfinished = await dispatch(new Request(endpoint('reply') + '&messageId=unfinished'))
+    const refusedExport = await exportReplies(['unfinished'])
+    for (const response of [other, unfinished, refusedExport]) {
+      assert.equal(response.status, 404)
+      assert.equal((await response.json()).code, 'reply_unavailable')
+    }
+    for (const { ids, expected } of [
+      { ids: ['large'], expected: large },
+      { ids: ['large', 'small'], expected: large + '\n\n---\n\n' + small },
+    ]) {
+      const response = await exportReplies(ids)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      const download = await dispatch(new Request(endpoint('file') + '&resultId=' + result.id))
+      assert.equal(download.headers.get('content-type'), DOCX)
+      // The test subprocess copies its staging input into the synthetic output.
+      assert.equal(hash(Buffer.from(await download.arrayBuffer())), hash(Buffer.from(expected)))
+    }
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('large saved Markdown skips section preview and remains downloadable', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-large-sections-'))
+  const { service } = harness(root, 'ok')
+  try {
+    const { routeHandler } = await import('../src/host.js')
+    const dispatch = routeHandler(service)
+    const id = randomUUID(), staged = await service.store.staging('s')
+    const markdown = Buffer.alloc(MAX_PREVIEW + 1, 'm')
+    await mkdir(path.join(staged, 'files'), { recursive: true })
+    await writeFile(path.join(staged, 'files', 'note.md'), markdown)
+    await service.store.publish('s', staged, {
+      id, label: 'Large Markdown', primary: 'note', created: new Date().toISOString(), warnings: [],
+      files: [{ id: 'note', path: 'note.md', media: MARKDOWN, kind: 'document', bytes: markdown.length, sha256: hash(markdown) }],
+      entries: [{ artifact_id: 'note', role: 'primary', ordinal: 0, preferred: true }], relations: [],
+    }, new AbortController().signal)
+    const endpoint = 'http://test/api/docwen-dsh?sessionId=s&resultId=' + id
+    const sections = await dispatch(new Request(endpoint + '&action=sections'))
+    assert.equal(sections.status, 413)
+    assert.equal((await sections.json()).code, 'preview_too_large')
+    const download = await dispatch(new Request(endpoint + '&action=file'))
+    assert.equal(download.status, 200)
+    assert.equal(hash(Buffer.from(await download.arrayBuffer())), hash(markdown))
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('streams multipart files into the task directory under server-assigned paths', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-upload-'))

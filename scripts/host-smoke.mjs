@@ -218,7 +218,9 @@ export async function withInstalledHost(options, callback) {
     assert.ok(catalog.capabilities.some((cap) => cap.capability_id === 'convert.markdown_source.to_docx'))
     const preview = await getJSON('preview', { messageId })
     assert.match(preview.markdown, /historic reply/u)
-    assert.equal(preview.images.length, 2)
+    assert.equal(preview.imageCount, 2)
+    const reply = await getJSON('reply', { messageId })
+    assert.equal(reply.previewAvailable, true)
     const template =
       catalog.templates.find((it) => it.target === 'docx' && it.is_default === true) ??
       catalog.templates.find((it) => it.target === 'docx')
@@ -504,6 +506,7 @@ async function verifyHost({
     await checked(await request(uri('preview', { sessionId: fork.sessionId, messageId })))
   ).json()
   assert.match(forkPreview.markdown, /historic reply/u)
+  assert.equal(forkPreview.imageCount, 2)
   await cancelPendingUpload(request, uri)
   const other = await rpc('session/create', { request: { cwd: workspace } })
   assert.notEqual(other.sessionId, sessionId)
