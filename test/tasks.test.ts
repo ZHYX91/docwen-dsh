@@ -7,6 +7,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { collectBundle, hash } from '../src/documents.js'
+import { SessionBinding } from '../src/client-session.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
 import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_PREVIEW } from '../src/limits.js'
@@ -263,6 +264,58 @@ test('connection classifies executable permissions and separates its deadline fr
     assert.equal(response.status, 499)
     assert.equal((await response.json()).code, 'request_cancelled')
   } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an executable that exits before initialization invalidates a previously ready UI connection', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-exits-during-initialize-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const spawn = service.ports.subprocess.spawn
+  const responses: { action: string | null; status: number; taskId: string | null }[] = []
+  const input = { absolutePath: path.join(root, 'note.md'), version: 'one', bytes: 6 }
+  service.ports.workspaceFiles.stat = async () => input
+  service.ports.workspaceFiles.readBytes = async () => ({ ...input, offset: 0, eof: true, data: Buffer.from('Test.\n') })
+  let exitsAtStartup = false
+  service.ports.subprocess.spawn = spec => {
+    if (!exitsAtStartup) return spawn(spec)
+    const stdin = new PassThrough(), stdout = new PassThrough()
+    stdout.end()
+    return { stdin, stdout, done: Promise.resolve({ exitCode: 1 }), terminate() {}, waitForExit: async () => true }
+  }
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const url = new URL(address, 'http://test')
+    const response = await dispatch(new Request(url, init))
+    responses.push({ action: url.searchParams.get('action'), status: response.status, taskId: url.searchParams.get('taskId') })
+    return response
+  })
+  const binding = new SessionBinding('s')
+  try {
+    await binding.refreshCatalog()
+    assert.equal(binding.snapshot().connection.status, 'ready')
+    exitsAtStartup = true
+    await binding.submit([{ label: 'note.md', status: 'queued', intent: { action: 'process', capabilityId: EXPORT,
+      options: {}, inputs: [{ key: 'note', label: 'note.md', media: MARKDOWN, source: { kind: 'workspace', path: 'note.md' } }],
+    } }])
+    const failed = binding.snapshot().jobs[0]
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.error, 'docwen_unavailable')
+    assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: 'docwen_unavailable' })
+    assert.deepEqual(responses.map(({ action, status }) => [action, status]), [['catalog', 200], ['run', 503], ['result', 404]])
+    assert.deepEqual(plannedInputNames, [])
+
+    exitsAtStartup = false
+    await binding.refreshCatalog(true)
+    await binding.retry()
+    assert.equal(binding.snapshot().connection.status, 'ready')
+    assert.equal(binding.snapshot().jobs[0].resultId, failed.taskId)
+    assert.deepEqual(responses.filter(row => row.action === 'run').map(row => row.taskId), [failed.taskId, failed.taskId])
+    assert.deepEqual(plannedInputNames, [['note.md']])
+  } finally {
+    binding.dispose()
     await service.dispose()
     await rm(root, { recursive: true, force: true })
   }
@@ -1095,7 +1148,7 @@ test('archives verified members under their original relative names, with no suc
     const signal = new AbortController().signal
     const native = await service.delivery('s', id, signal)
     assert.deepEqual(native.map(file => path.basename(file.path)), ['note.md'])
-    assert.match(native[0].description, /Markdown has linked images.*DocWen panel under Saved results, choose Open result and then Download all files \(ZIP\)/u)
+    assert.match(native[0].description, /Markdown has linked images.*Saved results in the DocWen panel, select Download all files \(ZIP\) next to the Markdown filename/u)
     const converted = await service.run('s', { action: 'process', capabilityId: EXPORT,
       sources: [{ kind: 'result', resultId: id, artifactId: 'note' }] }, signal)
     assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png']])

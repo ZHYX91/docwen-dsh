@@ -8,7 +8,6 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
-  markdownDownloadNotice,
   markdownImages,
   isPortablePath,
   MAX_DOCUMENT,
@@ -63,6 +62,7 @@ import { fileMedia } from './media.js'
 import { DocWenIssue, documentIssue, permissionDenied, type IssueCode } from './issues.js'
 import { isRelativeWorkspacePath, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
+import { markdownDownloadNotice } from './result-links.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
 

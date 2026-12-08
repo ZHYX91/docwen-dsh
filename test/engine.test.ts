@@ -7,6 +7,7 @@ import { test } from 'node:test'
 
 import { collectBundle, hash, readResult, readResultFile, snapshot } from '../src/documents.js'
 import { discoverMachine, runMachine, type ManagedProcess } from '../src/machine.js'
+import { DocWenIssue } from '../src/issues.js'
 import { MAX_DOCUMENT, MAX_RESULT } from '../src/limits.js'
 
 type Json = Record<string, unknown>
@@ -55,7 +56,13 @@ test('accepts only the canonical Machine v2 header and BOM-free UTF-8 payload', 
         stdout.write(body)
       })
       const child = { stdin, stdout, done, terminate: () => stdin.end(), waitForExit: async () => { await done; return true } }
-      await assert.rejects(discoverMachine(child, signal), expected)
+      await assert.rejects(discoverMachine(child, signal), (error: unknown) => {
+        assert.ok(error instanceof DocWenIssue)
+        assert.equal(error.code, 'docwen_unavailable')
+        if (expected instanceof RegExp) assert.match(String(error.cause), expected)
+        else assert.ok(error.cause instanceof expected)
+        return true
+      })
     })
   }
 })

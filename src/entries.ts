@@ -1,4 +1,5 @@
-import { markdownDownloadNotice, type Result, type ResultPage } from './documents.js'
+import type { Result, ResultPage } from './documents.js'
+import { markdownDownloadNotice } from './result-links.js'
 import { attachmentName, type AdmittedAttachment } from './history.js'
 import type { MachineCatalog } from './machine.js'
 import { MAX_FILES_PER_TASK } from './limits.js'

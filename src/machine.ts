@@ -118,6 +118,7 @@ async function withMachine<T>(
   const { stdin: input, stdout: output } = child
   let task: string | undefined
   let failed = true
+  let initialized = false
   // Interrupt a pending frame read even if a broken child never closes its pipes.
   let interrupt!: (error: unknown) => void
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject })
@@ -180,12 +181,19 @@ async function withMachine<T>(
         object(hello.server).name !== 'DocWen' || hello.artifact_bundle_schema !== 'docwen.artifact_bundle.v3') {
       throw new DocWenIssue('docwen_incompatible', 'DocWen Machine v2 and Artifact Bundle v3 are required.')
     }
+    initialized = true
     const version = object(hello.server).version
     const result = await work({ call, next, accepted: id => { task = id },
       version: typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]{1,24})?$/u.test(version) ? version : undefined })
     signal.throwIfAborted()
     failed = false
     return result
+  } catch (error) {
+    signal.throwIfAborted()
+    if (initialized || error instanceof DocWenIssue) throw error
+    const issue = new DocWenIssue('docwen_unavailable')
+    issue.cause = error
+    throw issue
   } finally {
     signal.removeEventListener('abort', abort)
     try {

@@ -6,6 +6,7 @@ import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, hasUnconfirmedJobs, isRunConnectionIssue, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
+import { hasLinkedMarkdownImages } from './result-links.js'
 
 export const name = 'docwen-dsh-client'
 export const inject = ['slots', 'locale', 'remote']
@@ -204,8 +205,8 @@ function ResultWarning({ result, t }: { result: Result; t: Text }) {
   const code = result.warnings.includes('proofread_skipped') ? 'proofread_skipped' : 'saved_with_warnings'
   return <p role="status">{issueMessage(code, t)}</p>
 }
-function Download({ binding, result, file }: { binding: SessionBinding; result: Result; file: ResultFile }) {
-  return <a download style={{ overflowWrap: 'anywhere' }} href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{file.path}</a>
+function Download({ binding, result, file, label = file.path }: { binding: SessionBinding; result: Result; file: ResultFile; label?: string }) {
+  return <a download style={{ overflowWrap: 'anywhere' }} href={api(binding.sessionId, 'file', { resultId: result.id, artifactId: file.id })}>{label}</a>
 }
 const sectionLabels = {
   entire: ['Entire document', '全文'], introduction: ['Introduction', '引言'], untitled: ['Untitled section', '无标题章节'],
@@ -253,8 +254,12 @@ function ResultRow({ binding, result, inputActions, t }: {
   const images = result.files.filter(f => ['image/png','image/jpeg','image/gif','image/webp','image/bmp'].includes(f.media))
   const image = images.find(f => f.id === imageId)
   const timestamp = resultTime(result.created, t)
+  const linkedMarkdown = hasLinkedMarkdownImages(result)
+  const archive = <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
   return <li>
-    {primary ? <><Download binding={binding} result={result} file={primary}/>
+    {primary ? <>{linkedMarkdown
+      ? <><span style={{ overflowWrap: 'anywhere' }}>{primary.path}</span> · {archive}</>
+      : <Download binding={binding} result={result} file={primary}/>}
       {timestamp && <> · <time dateTime={result.created}>{timestamp}</time></>}{' '}
       <button type="button" aria-expanded={expanded} onClick={() => binding.updateResultView(result.id, { expanded: !expanded })}>{t('Open result','打开结果')}</button></>
       : <span>{t('This saved result is incomplete. You can remove it.', '此结果不完整，无法打开，可以删除。')}</span>}{' '}
@@ -264,8 +269,11 @@ function ResultRow({ binding, result, inputActions, t }: {
       <button type="button" onClick={() => setConfirm(false)}>{t('Keep','保留')}</button></p>}
     {expanded && primary && <div>
       <p>{savedResultTitle(result.label, t)}</p>
-      <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
-      {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}><Download binding={binding} result={result} file={f}/></li>)}</ul>}
+      {!linkedMarkdown && archive}
+      {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}>
+        <Download binding={binding} result={result} file={f}
+          label={linkedMarkdown && f.id === primary.id ? t('Download Markdown only', '仅下载 Markdown') : undefined}/>
+      </li>)}</ul>}
       {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}
         index={sectionIndex} select={sectionIndex => binding.updateResultView(result.id, { sectionIndex })}/>}
       {images.length > 0 && <label>{t('Preview image', '预览图片')} <select aria-label={t('Preview image', '预览图片')} value={imageId}

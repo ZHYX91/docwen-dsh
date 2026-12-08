@@ -99,7 +99,7 @@ test('model output tells users how to download Markdown and its linked image tog
   const response = await tool.execute({ action: 'process', capabilityId: 'convert.docx.to_markdown',
     sources: [{ kind: 'workspace', path: 'report.docx' }],
   }, { agent: { session: session('linked-markdown') }, callId: 'convert', signal })
-  assert.match(JSON.stringify(response), /"downloadNotice":"This Markdown has linked images\..*DocWen panel under Saved results, choose Open result and then Download all files \(ZIP\)/u)
+  assert.match(JSON.stringify(response), /"downloadNotice":"This Markdown has linked images\..*Saved results in the DocWen panel, select Download all files \(ZIP\) next to the Markdown filename/u)
   assert.match(JSON.stringify(response), /"name":"media\/figure\.png"/u)
   assert.doesNotMatch(JSON.stringify(response), /private\/task/u)
 })
