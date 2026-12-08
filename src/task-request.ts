@@ -9,7 +9,7 @@ type InputPlacement = { role?: InputRole; logicalPath?: string }
 export type RemoteSource = (
   | { kind: 'workspace'; path: string }
   | { kind: 'result'; resultId: string; artifactId: string }
-  | { kind: 'attachment'; attachmentId: string }) & InputPlacement
+  | { kind: 'attachment'; attachmentId: string; attachmentName?: string }) & InputPlacement
 type UploadSource = { kind: 'upload'; field: string } & InputPlacement
 export type TaskRequest<S = RemoteSource | UploadSource> =
   | { action: 'export'; messageIds: string[]; options: Json }
@@ -41,6 +41,16 @@ function relativePath(value: unknown): string {
     invalid('Choose a relative file path within the workspace.')
   return value
 }
+export function attachmentKey(id: string, name?: string): string {
+  return JSON.stringify([id, name])
+}
+
+function attachmentFilename(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 1024 || /[\\/\x00-\x1f]/u.test(value) ||
+      value === '.' || value === '..') invalid('Choose the attachment by its filename.')
+  return value
+}
+
 function placement(s: Json): InputPlacement {
   const value: InputPlacement = {}
   if (s.role !== undefined) {
@@ -61,8 +71,10 @@ function source(value: unknown, uploadsAllowed: boolean): RemoteSource | UploadS
       keys(s, [...common, 'resultId', 'artifactId'])
       return { kind: 'result', resultId: identifier(s.resultId), artifactId: identifier(s.artifactId), ...placement(s) }
     case 'attachment':
-      keys(s, [...common, 'attachmentId'])
-      return { kind: 'attachment', attachmentId: identifier(s.attachmentId), ...placement(s) }
+      keys(s, [...common, 'attachmentId', 'attachmentName'])
+      return { kind: 'attachment', attachmentId: identifier(s.attachmentId),
+        ...(s.attachmentName === undefined ? {} : { attachmentName: attachmentFilename(s.attachmentName) }),
+        ...placement(s) }
     case 'upload':
       if (!uploadsAllowed) invalid('Choose an existing file or attachment for this operation.')
       keys(s, [...common, 'field'])

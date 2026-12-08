@@ -6,6 +6,7 @@ import { api, available, capName, compatible, fileMedia, HttpFailure, identifier
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
 import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
+import { attachmentKey } from './task-request.js'
 
 const raster = new Set(['image/png', 'image/gif', 'image/jpeg', 'image/webp', 'image/bmp'])
 const plain = new Set(['text/markdown', 'text/plain'])
@@ -26,7 +27,9 @@ export function FilePreview({ sessionId, item, t }: { sessionId: string; item: I
         let url: string
         if (source.kind === 'result') url = api(sessionId, 'file', { resultId: source.resultId, artifactId: source.artifactId })
         else if (source.kind === 'workspace') url = api(sessionId, 'source-preview', { kind: source.kind, path: source.path })
-        else url = api(sessionId, 'source-preview', { kind: source.kind, attachmentId: source.attachmentId })
+        else url = api(sessionId, 'source-preview', {
+          kind: source.kind, attachmentId: source.attachmentId, attachmentName: source.attachmentName,
+        })
         const response = await fetch(url, { signal: controller.signal })
         if (!response.ok) {
           const data = await response.json().catch(() => undefined)
@@ -84,9 +87,9 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       ...(!next.some(item => item.key === preview) ? { preview: '' } : {}) })
   }
   const attached = (id: string) => {
-    const value = attachments.find(a => a.id === id)
+    const value = attachments.find(a => attachmentKey(a.id, a.name) === id)
     if (value) changeItems([...items, { key: identifier(), label: value.name, media: fileMedia(value.name, value.mediaType),
-      source: { kind: 'attachment', attachmentId: value.id } }])
+      source: { kind: 'attachment', attachmentId: value.id, attachmentName: value.name } }])
   }
   const saved = (id: string) => {
     if (!id) return
@@ -119,7 +122,10 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
     <p><label>{t('Session attachment', '会话附件')} <select aria-label={t('Session attachment', '会话附件')}
       disabled={!attachments.length} value="" onChange={e => attached(e.target.value)}>
       <option value="">{attachments.length ? t('Choose an attachment…', '选择附件…') : t('No attachments yet', '暂无会话附件')}</option>
-      {attachments.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>{' '}
+      {attachments.map(a => {
+        const key = attachmentKey(a.id, a.name)
+        return <option key={key} value={key}>{a.name}</option>
+      })}</select></label>{' '}
       <button type="button" onClick={() => void binding.refreshAttachments()}>{t('Refresh attachments', '刷新附件')}</button></p>
     {results.length > 0 && <p><label>{t('Saved file', '已有结果文件')} <select aria-label={t('Saved file', '已有结果文件')} value="" onChange={e => saved(e.target.value)}>
       <option value="">{t('Choose a result…', '选择结果…')}</option>

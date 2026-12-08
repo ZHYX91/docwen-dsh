@@ -17,9 +17,13 @@ import {
   type Result,
 } from './documents.js'
 import {
+  attachmentName,
   completedReply,
   readWorkspaceFile,
   replyImages,
+  selectAttachment,
+  visibleAttachments,
+  type AdmittedAttachment,
   type ImageStore,
   type WorkspaceFiles,
 } from './history.js'
@@ -32,8 +36,6 @@ import {
   PDF,
   bindImagePaths,
   withLayoutMerge,
-  visibleAttachments,
-  type Admitted,
   type Json,
   type Source,
 } from './inputs.js'
@@ -84,15 +86,6 @@ interface Operation {
 }
 export class Busy extends DocWenIssue {
   constructor(message?: string) { super('task_busy', message) }
-}
-
-function attachmentName(item: Admitted): string {
-  const ref = item.attachment
-  if (typeof ref.name === 'string' && ref.name)
-    return portablePath(path.posix.basename(ref.name.replaceAll('\\', '/')))
-  const extension = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === ref.mediaType)
-  if (!extension) throw new Error('A selected attachment has no recognized filename or image type.')
-  return 'image-' + hash(text(ref.attachmentId)).slice(0, 12) + extension
 }
 
 function executableIssue(error: unknown, fallback: IssueCode) {
@@ -219,7 +212,7 @@ export class DocumentTasks {
   async attachments(id: string, signal: AbortSignal) {
     await this.scope(id, signal)
     return visibleAttachments(await this.events(id)).map((item) => {
-      const name = attachmentName(item)
+      const name = attachmentName(item.attachment)
       return {
         id: item.attachment.attachmentId,
         name,
@@ -305,7 +298,7 @@ export class DocumentTasks {
     signal.throwIfAborted()
     return delivered
   }
-  run(id: string, intent: unknown, signal: AbortSignal, admitted?: readonly Admitted[]) {
+  run(id: string, intent: unknown, signal: AbortSignal, admitted?: readonly AdmittedAttachment[]) {
     return this.submit(id, randomUUID(), signal, async () => ({ intent }), admitted)
   }
   async submit(
@@ -313,7 +306,7 @@ export class DocumentTasks {
     taskId: string,
     caller: AbortSignal,
     open: (signal: AbortSignal, stageUploads: () => Promise<string>) => Promise<OpenInput>,
-    admitted: readonly Admitted[] = [],
+    admitted: readonly AdmittedAttachment[] = [],
   ): Promise<Result> {
     if (!sessionKey.test(id) || !uuid.test(taskId)) throw new Error('Invalid document task identity.')
     if (this.awaitingExit.size) await this.confirmExits()
@@ -366,7 +359,7 @@ export class DocumentTasks {
     scope: Scope,
     desc: Json,
     uploads: Map<string, Upload>,
-    admitted: readonly Admitted[],
+    admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     limit = MAX_DOCUMENT,
   ): Promise<Source> {
@@ -397,10 +390,11 @@ export class DocumentTasks {
       media = result.file.media
       bytes = result.bytes
     } else if (desc.kind === 'attachment') {
-      const selected = admitted.find((item) => item.attachment.attachmentId === text(desc.attachmentId))
-      if (!selected) throw new DocWenIssue('file_not_found', 'The selected attachment is no longer available in this conversation.')
+      const selected = selectAttachment(
+        admitted, text(desc.attachmentId), desc.attachmentName === undefined ? undefined : text(desc.attachmentName),
+      )
       const ref = selected.attachment
-      name = attachmentName(selected)
+      name = selected.name
       media = selected.type === 'image' ? text(ref.mediaType) : mediaFor(name)
       if (
         typeof ref.bytes !== 'number' ||
@@ -584,7 +578,7 @@ export class DocumentTasks {
     scope: Scope,
     intent: TaskRequest,
     uploads: Map<string, Upload>,
-    admitted: readonly Admitted[],
+    admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     progress: (n: number) => void,
   ): Promise<Result> {

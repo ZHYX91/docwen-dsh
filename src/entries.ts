@@ -1,4 +1,5 @@
 import type { Result, ResultPage } from './documents.js'
+import { attachmentName, type AdmittedAttachment } from './history.js'
 import type { MachineCatalog } from './machine.js'
 import { MAX_FILES_PER_TASK } from './limits.js'
 import { DocWenIssue, documentIssue } from './issues.js'
@@ -6,7 +7,6 @@ import { INPUT_ROLES, identifier as id, keys, parseTaskRequest, record, type Rem
 
 type Json = Record<string, unknown>
 export type EntryIntent = TaskRequest<RemoteSource>
-export type AdmittedAttachment = { type: 'file' | 'image'; attachment: Json }
 type DeliveredFile = { path: string; description?: string }
 export interface EntryApi {
   list(sessionId: string, signal: AbortSignal, before?: string): Promise<ResultPage>
@@ -69,7 +69,10 @@ function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Jso
   if (verb === 'cancel' && words.length === 1) return { action: verb, taskId: words[0] }
   if (verb === 'export') return { action: verb, messageIds: words }
   if (verb === 'process' && words.length === 1 && attached.length) {
-    return { action: verb, capabilityId: words[0], sources: attached.map(block => ({ kind: 'attachment', attachmentId: id(block.attachment.attachmentId) })) }
+    const sources = attached.map(({ attachment }) => ({
+      kind: 'attachment', attachmentId: id(attachment.attachmentId), attachmentName: attachmentName(attachment),
+    }))
+    return { action: verb, capabilityId: words[0], sources }
   }
   if (verb === 'run') {
     const parsed = record(JSON.parse(line.slice(3)), 'run')
@@ -114,7 +117,8 @@ const parameters = {
     messageIds: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
     sources: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
       kind: { type: 'string', enum: ['workspace', 'attachment', 'result'] }, path: { type: 'string', description: 'Requested workspace-relative file.' },
-      attachmentId: { type: 'string' }, resultId: { type: 'string' }, artifactId: { type: 'string' },
+      attachmentId: { type: 'string' }, attachmentName: { type: 'string', description: 'Exact filename when the attachment ID has several names.' },
+      resultId: { type: 'string' }, artifactId: { type: 'string' },
       role: { type: 'string', enum: INPUT_ROLES }, logicalPath: { type: 'string', description: 'Relative path used for linked resources.' },
     } } }, options: { type: 'object', additionalProperties: true, description: 'Options declared for the selected capability.' },
   },

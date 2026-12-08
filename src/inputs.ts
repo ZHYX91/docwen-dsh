@@ -23,11 +23,6 @@ export interface Source {
   bytes: Uint8Array
   role?: string
 }
-export interface Admitted {
-  type: string
-  attachment: Json
-}
-
 export function available(item: Json): boolean {
   return item.availability === 'available' || item.availability === 'limited'
 }
@@ -175,5 +170,3 @@ export function bindImagePaths(markdown: string, paths: Map<string, string>) {
     images: [...bindings].map(([authored_token, logical_path]) => ({ authored_token, logical_path })),
   }
 }
-
-export { visibleAttachments } from './history.js'

@@ -38,14 +38,16 @@ function mount(saved = result) {
 test('slash command processes only DSH-admitted files in submission order, outside a turn', async () => {
   const { command, calls } = mount()
   const own = session('cold-session')
-  const attachments = ['b', 'a'].map(attachmentId => ({ type: 'file' as const, attachment: { attachmentId, bytes: 123, name: 'part.pdf' } }))
+  const attachments = ['second.pdf', 'first.pdf'].map(name => ({ type: 'file' as const,
+    attachment: { attachmentId: 'same-content', bytes: 123, name } }))
   const invoke = (rawInput: string) => command.handler({ agent: { session: own }, signal, attachments, rawInput })
   assert.equal(command.recordInput, false)
   assert.equal(command.input.attachments, true)
   assert.equal((await invoke(' process merge.pdf.documents')).kind, 'success')
   assert.deepEqual(calls[0], [own.id, {
     action: 'process', capabilityId: 'merge.pdf.documents', sources: [
-      { kind: 'attachment', attachmentId: 'b' }, { kind: 'attachment', attachmentId: 'a' },
+      { kind: 'attachment', attachmentId: 'same-content', attachmentName: 'second.pdf' },
+      { kind: 'attachment', attachmentId: 'same-content', attachmentName: 'first.pdf' },
     ], options: {},
   }, signal, attachments])
   assert.equal((await invoke(' results')).kind, 'error')
@@ -72,6 +74,18 @@ test('model reports opaque result identity; the host presents only after authori
   assert.deepEqual(own.appended, [{ event: 'deliverables/presented', data: {
     turn: 8, callId: 'call-2', files: [{ path: '/private/task/result/Report.docx' }],
   } }])
+})
+
+test('registered model tools preserve an exact attachment filename and reject path spellings', async () => {
+  const { tool, calls } = mount()
+  const exec = { agent: { session: session('actor') }, callId: 'alias', signal }
+  const source = { kind: 'attachment', attachmentId: 'stored', attachmentName: '封面.png' }
+  const request = { action: 'process', capabilityId: 'convert.image.to_pdf', sources: [source], options: {} }
+  await tool.execute(request, exec)
+  assert.deepEqual(calls[0][1], request)
+  await assert.rejects(tool.execute({ ...request, sources: [{ ...source, attachmentName: 'images/cover.png' }] }, exec),
+    { code: 'invalid_request' })
+  assert.equal(calls.length, 1)
 })
 
 test('reports skipped proofreading on both entry points without exposing unknown diagnostics', async () => {
@@ -147,7 +161,8 @@ test('registered commands and tools accept 64 ordered inputs and reject 65 befor
     rawInput: 'process merge.pdf.documents' })
   assert.equal(processed.kind, 'success', processed.text)
   assert.deepEqual(calls[0][1], { action: 'process', capabilityId: 'merge.pdf.documents',
-    sources: ids.slice(0, 64).map(attachmentId => ({ kind: 'attachment', attachmentId })), options: {} })
+    sources: ids.slice(0, 64).map(attachmentId => ({ kind: 'attachment', attachmentId,
+      attachmentName: attachmentId + '.pdf' })), options: {} })
   const exported = await command.handler({ agent: { session: own }, signal, attachments: [],
     rawInput: 'export ' + ids.slice(0, 64).join(' ') })
   assert.equal(exported.kind, 'success', exported.text)

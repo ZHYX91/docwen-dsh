@@ -130,20 +130,32 @@ async function checkBrowser(host) {
     await page.getByRole('button', { name: 'Check again', exact: true }).click()
     await openPanel(page)
     await capture(page, 'connection-ready')
-    step = 'converting Markdown and its image from the session attachments'
+    step = 'converting Markdown with two named references to identical session image bytes'
     const fileProcessing = page.getByRole('group', { name: 'File processing', exact: true })
     const attached = fileProcessing.getByRole('combobox', { name: 'Session attachment', exact: true })
     const operation = fileProcessing.getByRole('combobox', { name: 'Operation', exact: true })
     const runFile = fileProcessing.getByRole('button', { name: 'Run', exact: true })
     await attached.selectOption({ label: 'linked-note.md' })
     await attached.selectOption({ label: 'session.png' })
+    await attached.selectOption({ label: 'cover.png' })
+    const coverItem = fileProcessing.getByRole('listitem').filter({ hasText: 'cover.png' })
+    const [coverPreview] = await Promise.all([
+      page.waitForResponse(response => {
+        const query = new URL(response.url()).searchParams
+        return query.get('action') === 'source-preview' && query.get('attachmentName') === 'cover.png'
+      }),
+      coverItem.getByRole('button', { name: 'Preview', exact: true }).click(),
+    ])
+    assert.ok(coverPreview.ok())
+    await coverItem.getByRole('img', { name: 'cover.png', exact: true }).waitFor()
     await operation.selectOption('convert.markdown_source.to_docx')
     const attachedId = await runFromButton(page, host.sessionId, runFile)
     const attachedResponse = await host.request(host.uri('file', { resultId: attachedId }))
     assert.ok(attachedResponse.ok)
     const attachedDocx = unzipSync(new Uint8Array(await attachedResponse.arrayBuffer()))
-    assert.match(strFromU8(attachedDocx['word/document.xml']), /Attached note/u)
-    assert.equal(Object.keys(attachedDocx).filter(name => name.startsWith('word/media/')).length, 1)
+    const attachmentDocument = strFromU8(attachedDocx['word/document.xml'])
+    assert.match(attachmentDocument, /Attached note/u)
+    assert.equal([...attachmentDocument.matchAll(/<w:drawing(?:\s|>)/gu)].length, 2)
     const removeFile = fileProcessing.getByRole('button', { name: 'Remove', exact: true })
     while (await removeFile.count()) await removeFile.first().click()
 

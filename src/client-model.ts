@@ -47,7 +47,7 @@ export interface Attachment { id: string; name: string; mediaType: string }
 export type Source =
   | { kind: 'upload'; file: File }
   | { kind: 'workspace'; path: string }
-  | { kind: 'attachment'; attachmentId: string }
+  | { kind: 'attachment'; attachmentId: string; attachmentName: string }
   | { kind: 'result'; resultId: string; artifactId: string }
 export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: InputRole }
 export interface Reply { id: string; label: string }

@@ -274,6 +274,56 @@ test('oversized workspace files report the preview limit before reading bytes', 
   }
 })
 
+test('preview and run disambiguate attachment filenames within the current conversation', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-attachment-alias-'))
+  const { service } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const names = ['one.txt', 'two.txt']
+  const bytes = Buffer.from('shared contents')
+  const record = (name: string) => ({ type: 'file' as const, attachment: { attachmentId: 'stored', name, bytes: bytes.length } })
+  const reads: unknown[] = []
+  service.ports.sessionQuery.readSession = async (id) => ({ events: id === 's' ? [{
+    type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: names.map(record) },
+  }] : [] })
+  service.ports.attachments.readFileStream = async function* (ref) {
+    reads.push(ref.name)
+    yield bytes
+  }
+  const preview = (sessionId: string, attachmentName?: string) => dispatch(new Request('http://test/api/docwen-dsh?' +
+    new URLSearchParams({ action: 'source-preview', kind: 'attachment', sessionId, attachmentId: 'stored',
+      ...(attachmentName ? { attachmentName } : {}) })))
+  try {
+    assert.deepEqual((await service.attachments('s', signal)).map(({ id, name }) => [id, name]),
+      names.map(name => ['stored', name]))
+    const ambiguous = await preview('s')
+    assert.equal(ambiguous.status, 422)
+    assert.equal((await ambiguous.json()).code, 'attachment_ambiguous')
+    assert.equal((await preview('other', 'two.txt')).status, 404)
+    assert.equal((await preview('s', 'another.txt')).status, 404)
+    assert.deepEqual(reads, [])
+    const exact = await preview('s', 'two.txt')
+    assert.equal(exact.status, 200)
+    assert.equal(await exact.text(), bytes.toString())
+    assert.deepEqual(reads, ['two.txt'])
+
+    await assert.rejects(service.run('s', { action: 'process', capabilityId: merge.capability_id,
+      sources: [{ kind: 'attachment', attachmentId: 'stored' }] }, signal), { code: 'attachment_ambiguous' })
+    assert.deepEqual(reads, ['two.txt'])
+    const source = (attachmentName: string) => ({ kind: 'attachment', attachmentId: 'stored', attachmentName })
+    const request = { action: 'process', capabilityId: merge.capability_id, sources: [source('only.pdf'), source('new.pdf')] }
+    const current = ['only.pdf', 'new.pdf'].map(record)
+    const saved = await service.run('other', request, signal, current)
+    assert.equal(saved.label, 'only.pdf (+1)')
+    assert.deepEqual(reads, ['two.txt', 'only.pdf', 'new.pdf'])
+    await assert.rejects(service.run('other', request, signal), { code: 'file_not_found' })
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a cancellation received before task registration rejects the later run for that conversation and ID', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-early-'))
   const { service } = harness(root, 'ok')

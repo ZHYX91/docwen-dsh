@@ -1,10 +1,12 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
+import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets, portablePath } from './documents.js'
 import { DocWenIssue } from './issues.js'
 import { object, objects, text } from './machine.js'
+import { attachmentKey } from './task-request.js'
 
 type Json = Record<string, unknown>
+export type AdmittedAttachment = { type: 'file' | 'image'; attachment: Json }
 
 export interface ImageStore {
   imageHostPath(ref: Json): string | undefined
@@ -104,13 +106,43 @@ function* committedMessages(events: Json[]): Generator<HistoryMessage> {
   }
 }
 
-export function visibleAttachments(events: Json[]): { type: string; attachment: Json }[] {
-  const items = new Map<string, { type: string; attachment: Json }>()
+function inferredAttachmentName(ref: Json): string | undefined {
+  if (typeof ref.name === 'string' && ref.name) return path.posix.basename(ref.name.replaceAll('\\', '/'))
+  const extension = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === ref.mediaType)
+  if (extension) return 'image-' + hash(text(ref.attachmentId)).slice(0, 12) + extension
+}
+
+export function attachmentName(ref: Json): string {
+  const name = inferredAttachmentName(ref)
+  if (!name) throw new DocWenIssue('invalid_request', 'A selected attachment has no recognized filename or image type.')
+  return portablePath(name)
+}
+
+export function selectAttachment(
+  candidates: readonly AdmittedAttachment[], attachmentId: string, requestedName?: string,
+) {
+  const byName = new Map<string, AdmittedAttachment>()
+  for (const candidate of candidates) {
+    if (candidate.attachment.attachmentId !== attachmentId) continue
+    const name = inferredAttachmentName(candidate.attachment)
+    if (name && !byName.has(name)) byName.set(name, candidate)
+  }
+  if (requestedName === undefined && byName.size > 1) throw new DocWenIssue('attachment_ambiguous')
+  const selected = requestedName === undefined ? byName.values().next().value : byName.get(requestedName)
+  if (!selected) throw new DocWenIssue('file_not_found', 'The selected attachment is no longer available in this conversation.')
+  return { ...selected, name: attachmentName(selected.attachment) }
+}
+
+export function visibleAttachments(events: Json[]): AdmittedAttachment[] {
+  const items = new Map<string, AdmittedAttachment>()
   for (const { blocks } of committedMessages(events)) {
     for (const block of blocks) {
       if (block.type !== 'file' && block.type !== 'image') continue
       const attachment = object(block.attachment)
-      items.set(text(attachment.attachmentId), { type: block.type, attachment })
+      // Harness reuses its content ID for attachments with identical bytes.
+      items.set(attachmentKey(text(attachment.attachmentId), inferredAttachmentName(attachment)), {
+        type: block.type, attachment,
+      })
     }
   }
   return [...items.values()]
