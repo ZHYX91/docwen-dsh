@@ -70,7 +70,8 @@ export async function snapshot(
 
 type Span = { start: number; end: number }
 type ImageTarget = { token: string; url: string }
-type ImageReference = Span & { token: string; alt: string; url?: string }
+type ImageReference = Span & { token: string; alt: string; url?: string; linkOnly?: boolean }
+const inlineImage = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu
 
 export function markdownImages(markdown: string, tree = fromMarkdown(markdown)): ImageReference[] {
   const definitions = new Map<string, string>()
@@ -101,8 +102,8 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
   let exclusion = 0
   for (const block of blocks) {
     const text = markdown.slice(block.start, block.end)
-    for (const match of text.matchAll(/!\[\[([^[\]|\x00-\x1f]+)\]\]/gu)) {
-      const [token, target] = match
+    for (const match of text.matchAll(/(!?)\[\[([^[\]|\x00-\x1f]+)(?:\|([^[\]\x00-\x1f]*))?\]\]/gu)) {
+      const [token, embedded, target, label] = match
       const start = block.start + match.index
       const end = start + token.length
       while (excluded[exclusion]?.end <= start) exclusion++
@@ -110,10 +111,11 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       let escape = start
       while (escape > block.start && markdown[escape - 1] === '\\') escape--
       if ((start - escape) % 2 !== 0 || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
-      if (/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu.test(target)) {
-        images.push({ start, end, token, alt: '', url: target })
+      if (inlineImage.test(target)) {
+        images.push({ start, end, token, alt: label ?? '', url: target, ...(!embedded && { linkOnly: true }) })
         continue
       }
+      if (!embedded || label !== undefined) continue
       const relative = target.replaceAll('\\', '/')
       if (!Object.hasOwn(IMAGE_TYPES, path.posix.extname(relative).toLowerCase())) continue
       images.push({ start, end, token, alt: '', url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/') })
@@ -125,8 +127,8 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
 }
 
 export function imageTargets(markdown: string, images = markdownImages(markdown)): ImageTarget[] {
-  return images.flatMap(({ token, url }) => {
-    if (url === '') return []
+  return images.flatMap(({ token, url, linkOnly }) => {
+    if (linkOnly || url === '') return []
     if (url === undefined) throw new Error('An image reference has no destination.')
     return [{ token, url }]
   })
@@ -167,6 +169,10 @@ export function sections(markdown: string): DocumentSection[] {
       if (node.type === 'definition' && /^data:image\//iu.test(node.url)) {
         draftEdits.push({ start, end, alt: '' })
       }
+      if (node.type === 'link' && inlineImage.test(node.url)) {
+        draftEdits.push({ start, end, alt: markdownText(node, { includeHtml: false }) })
+        return
+      }
       if (node.type === 'html') {
         for (const match of markdown.slice(start, end).matchAll(/<!--[\s\S]*?-->|<img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu)) {
           const [tag] = match
@@ -180,7 +186,7 @@ export function sections(markdown: string): DocumentSection[] {
     if ('children' in node) node.children.forEach(removeInlineMedia)
   }
   removeInlineMedia(tree)
-  draftEdits.sort((left, right) => left.start - right.start)
+  draftEdits.sort((left, right) => left.start - right.start || right.end - left.end)
   let nextEdit = 0
   const content = (start: number, end: number) => {
     const section = markdown.slice(start, end)
@@ -188,6 +194,7 @@ export function sections(markdown: string): DocumentSection[] {
     const parts: string[] = []
     let cursor = start
     for (let edit = draftEdits[nextEdit]; edit && edit.start < end; edit = draftEdits[++nextEdit]) {
+      if (edit.start < cursor) continue
       parts.push(markdown.slice(cursor, edit.start), imageDescription(edit.alt))
       cursor = edit.end
     }

@@ -161,6 +161,7 @@ export function bindImagePaths(markdown: string, paths: Map<string, string>, ima
 
   const edits: [number, number, string][] = []
   for (const image of images) {
+    if (image.linkOnly) continue
     if (image.url === '') {
       edits.push([image.start, image.end, imageDescription(image.alt)])
       continue

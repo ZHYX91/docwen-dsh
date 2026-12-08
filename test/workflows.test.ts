@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { collectBundle, hash, imageTargets, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
+import { bindImagePaths } from '../src/inputs.js'
 import { IMPORT, MARKDOWN, runMachine } from '../src/machine.js'
 
 test('selects inline and reference-style images but leaves code and ordinary links alone', () => {
@@ -27,6 +28,13 @@ test('draft quotes remove HTML images and inline image definitions', () => {
     '`<img src="sample.png">`\n\n[local]: data:image/png;base64,AA==\n\n[link]: https://example.org'
   assert.deepEqual(sections(markdown), [{ title: 'Heading', markdown,
     draftMarkdown: '# Heading\n\nLogo and Cover\n\n`<img src="sample.png">`\n\n\n\n[link]: https://example.org' }])
+})
+
+test('draft quotes keep labels from inline image links without carrying image bytes', () => {
+  const markdown = '# Report\n\n[Chart](data:image/png;base64,AA==) and [[data:image/jpeg;base64,AB==|Photo]]'
+  assert.deepEqual(sections(markdown), [{ title: 'Report', markdown, draftMarkdown: '# Report\n\nChart and Photo' }])
+  assert.deepEqual(imageTargets(markdown), [])
+  assert.deepEqual(bindImagePaths(markdown, new Map()), { markdown, images: [] })
 })
 
 test('recognizes literal relative Wiki image paths alongside CommonMark images', () => {
