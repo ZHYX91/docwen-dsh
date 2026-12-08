@@ -399,7 +399,7 @@ async function verifyHost({
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       action: 'export', messageIds,
-      options: { template_name: template.id, markdown_extensions: { input: { typed_endnotes: true } } },
+      options: { template_name: template.id, markdown_extensions: { input: { typed_endnotes: true, extended_headings: true } } },
     }),
   }))).json()
   const combinedBytes = await (await checked(await request(uri('file', {
@@ -427,6 +427,7 @@ async function verifyHost({
   combinedImport.set('intent', JSON.stringify({
     action: 'process', capabilityId: 'convert.docx.to_markdown',
     sources: [{ kind: 'upload', field: 'file0', name: combinedFilename }],
+    options: { markdown_extensions: { output: { extended_headings: true } } },
   }))
   const importedCombined = await (await checked(await request(uri('run', { sessionId: combinedSessionId }, true), {
     method: 'POST', body: combinedImport,
@@ -436,6 +437,7 @@ async function verifyHost({
   const firstSection = combinedSections.find(section => section.title?.includes('First combined reply'))
   const secondSection = combinedSections.find(section => section.title?.includes('Second combined reply'))
   assert.ok(firstSection && secondSection)
+  assert.match(secondSection.markdown, /^#{7}[ \t]+.*Second combined reply/u)
   const firstDraft = firstSection.draftMarkdown ?? firstSection.markdown
   const secondDraft = secondSection.draftMarkdown ?? secondSection.markdown
   assert.match(firstDraft, /First reply note\./u)

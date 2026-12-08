@@ -111,7 +111,7 @@ export function apply(ctx) {
           '~~~text', 'A code example with an implicit end.',
         ].join('\n')
         const second = [
-          '# Second combined reply', '', '[Second link][source] and a footnote.[^1]', '',
+          '####### Second combined reply', '', '[Second link][source] and a footnote.[^1]', '',
           '[source]: https://example.invalid/docwen-second', '', '[^1]: Second reply note.',
         ].join('\n')
         return Response.json({

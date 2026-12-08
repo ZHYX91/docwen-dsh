@@ -276,6 +276,35 @@ test('marks generated labels for localization and preserves identically named us
   ])
 })
 
+test('selects top-level Core headings through level nine and keeps their authored markup', () => {
+  const newline = '\r\n'
+  const intro = 'Prelude.' + newline + newline
+  const standard = ['# Standard', '', 'Body preceding the next heading.', ''].join(newline)
+  const seven = ['  ####### **Seven** ###', '', '> ####### Quoted title', '> Quoted text.', ''].join(newline)
+  const eight = ['######## Eight', '', '<pre>', '######## HTML example', '</pre>', '', '~~~md',
+    '######### Fenced example', '~~~', '', '    ####### Indented example', '', '########## Ten is ordinary text.',
+    '#######No separator', '', ''].join(newline)
+  const nine = ['######### Nine', '', '![Chart](plot.png)'].join(newline)
+  const markdown = intro + standard + seven + eight + nine
+  assert.deepEqual(sections(markdown), [
+    { label: 'introduction', markdown: intro },
+    { title: 'Standard', markdown: standard },
+    { title: 'Seven', markdown: seven },
+    { title: 'Eight', markdown: eight },
+    { title: 'Nine', markdown: nine, draftMarkdown: '######### Nine\r\n\r\nChart' },
+  ])
+})
+
+test('an extended heading inside a Core footnote stays with the selected note', () => {
+  const first = '####### Findings\n\nClaim.[^audit]\n\n'
+  const later = '######## Sources\n\nMore.'
+  const note = '[^audit]: Supporting detail.\n\n  ####### Heading inside the note\n\n  More support.'
+  assert.deepEqual(sections(first + later + '\n\n' + note), [
+    { title: 'Findings', markdown: first + '[^audit]: Supporting detail.\n\n    ####### Heading inside the note\n\n    More support.' },
+    { title: 'Sources', markdown: later + '\n\n' },
+  ])
+})
+
 test('keeps leading YAML metadata out of sections without dropping body text or horizontal rules', () => {
   const metadata = '---\naliases:\n  - Report\ntitle: Report\nsubtitle: \n---\n\n'
   const chapter = '# Chapter\n\nBody.\n\n---\n\nMore.'

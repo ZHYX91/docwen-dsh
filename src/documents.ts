@@ -409,9 +409,13 @@ export function sections(markdown: string): DocumentSection[] {
   if (!markdown.trim()) return []
   let tree = fromMarkdown(markdown, noteSyntax)
   const view = sectionNoteView(markdown, tree)
-  if (view.markdown !== markdown) {
+  // Give Core's extended ATX headings equal-length CommonMark markers for section discovery.
+  // The parser still owns block boundaries, and excerpts keep the authored heading markers.
+  const parseView = view.markdown.replace(/^( {0,3})(#{7,9})(?=[ \t]|\r?$)/gmu,
+    (_match, indent: string, marks: string) => indent + '######' + ' '.repeat(marks.length - 6))
+  if (parseView !== markdown) {
     markdown = view.markdown
-    tree = fromMarkdown(markdown, noteSyntax)
+    tree = fromMarkdown(parseView, noteSyntax)
     const boundaries = new Set(view.boundaries.map(boundary => boundary.start))
     tree.children = tree.children.filter(node => node.type !== 'html' || !boundaries.has(node.position?.start.offset ?? -1))
   }
@@ -610,9 +614,9 @@ export function sections(markdown: string): DocumentSection[] {
   }
   const headings = tree.children.flatMap(node => {
     if (node.type !== 'heading' || node.position?.start.offset === undefined) return []
-    const offset = node.position.start.offset
+    const { offset, column } = node.position.start
     const title = markdownText(node, { includeHtml: false }).trim()
-    return [{ offset, title }]
+    return [{ offset: offset - column + 1, title }]
   })
   if (!headings.length) {
     const entire = content(0, markdown.length)
