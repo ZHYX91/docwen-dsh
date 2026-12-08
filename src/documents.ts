@@ -271,7 +271,13 @@ function sectionBody(markdown: string): string {
 }
 
 type MarkdownEdit = Span & { value: string }
-type SectionLinkDefinition = Span & { markdown: string; dataImage: boolean; isRoot: boolean; attachedNote?: number }
+type NestedLinkDefinition = Span & { attachedNote?: number }
+type SectionLinkDefinition = NestedLinkDefinition & {
+  markdown: string
+  dataImage: boolean
+  isRoot: boolean
+  laterNested: NestedLinkDefinition[]
+}
 
 function* spansBetween<T extends Span>(spans: T[], start: number, end: number) {
   let low = 0
@@ -328,13 +334,14 @@ export function sections(markdown: string): DocumentSection[] {
           const label = /^\[(?:\\.|[^[\]\\])+\](?=:)/su.exec(markdown.slice(start, end))?.[0]
           emptiedImageDefinitions.push({ ...span, value: (label ?? '[' + node.identifier + ']') + ': <>' })
         }
-        if (!links.has(node.identifier)) {
+        const first = links.get(node.identifier)
+        if (!first) {
           // Nested definitions may have continuation lines with blockquote or list markers.
           const encode = (text: string) => text.replace(/[&<>"\\\x00-\x1f]/gu, char => '&#' + char.charCodeAt(0) + ';')
           const definition = isRoot ? markdown.slice(span.start, span.end)
             : '[' + node.identifier + ']: <' + encode(node.url) + '>' + (node.title == null ? '' : ' "' + encode(node.title) + '"')
-          links.set(node.identifier, { ...span, markdown: definition, dataImage, isRoot, attachedNote })
-        }
+          links.set(node.identifier, { ...span, markdown: definition, dataImage, isRoot, attachedNote, laterNested: [] })
+        } else if (!isRoot) first.laterNested.push({ ...span, attachedNote })
       }
       if (node.type === 'linkReference' || node.type === 'imageReference') {
         linkUses.push({ start, end, id: node.identifier, image: node.type === 'imageReference',
@@ -393,18 +400,27 @@ export function sections(markdown: string): DocumentSection[] {
     for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
       const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
-      const linked = Array.from(ids, id => links.get(id)).filter((definition): definition is SectionLinkDefinition => {
-        if (!definition) return false
-        if (definition.isRoot) return true
-        const included = definition.attachedNote === undefined ? definition.start >= start && definition.end <= end
-          : attachments.some(note => definition.start >= note.start && definition.end <= note.end)
-        return !included
-      }).sort(order)
-      if (!attachments.length && !linked.length) return body
+      const included = (definition: NestedLinkDefinition) => definition.attachedNote === undefined
+        ? definition.start >= start && definition.end <= end
+        : attachments.some(note => definition.start >= note.start && definition.end <= note.end)
+      const leading: string[] = []
+      const trailing: string[] = []
+      const linked = Array.from(ids, id => links.get(id)).filter(definition => definition !== undefined).sort(order)
+      for (const definition of linked) {
+        const retained = !definition.isRoot && included(definition)
+        // Notes are appended after the body, so a later body definition can become the first one.
+        const shadowed = definition.laterNested.some(other => included(other) &&
+          (!retained || (definition.attachedNote !== undefined && other.attachedNote === undefined)))
+        if (shadowed) leading.push(definition.markdown)
+        else if (!retained) trailing.push(definition.markdown)
+      }
+      const separator = newline + newline
+      const prefix = leading.length ? leading.join(separator) + separator : ''
+      if (!attachments.length && !trailing.length) return prefix + body
       const text = fence && fenceStart !== undefined && fenceStart >= start && fenceStart < end
         ? body + fenceCloser(body, fence, newline) : body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
       const notes = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
-      return [text, ...notes, ...linked.map(definition => definition.markdown)].join(newline + newline)
+      return prefix + [text, ...notes, ...trailing].join(separator)
     }
     const preview = assemble(projectRange(markdown, start, end, previewEdits), omittedLinks, true)
     if (!mediaEdits.length) return { markdown: preview }

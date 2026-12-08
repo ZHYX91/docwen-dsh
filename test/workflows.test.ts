@@ -286,6 +286,41 @@ test('a nested definition preserves both ordered-list items and is copied only w
   assert.equal(sections(intro + reused)[1].markdown, reused)
 })
 
+test('a retained list definition cannot take precedence over an earlier definition in another section', () => {
+  const winning = '[spec]: https://example.org/first "Original"'
+  const intro = '# Intro\n\n' + winning + '\n\n'
+  const checklist = '# Checklist\n\n1. [spec]: https://example.org/second\n\n   See [the source][spec].\n2. Check again.'
+  const projected = sections(intro + checklist)[1].markdown
+  assert.equal(projected, winning + '\n\n' + checklist)
+  const ast = fromMarkdown(projected).children
+  const first = ast[0]
+  assert.equal(first.type === 'definition' && first.url, 'https://example.org/first')
+  assert.equal(first.type === 'definition' && first.title, 'Original')
+  const list = ast.find(node => node.type === 'list')
+  assert.equal(list?.ordered, true)
+  assert.equal(list?.children.length, 2)
+  const paragraph = list?.children[0].children.find(node => node.type === 'paragraph')
+  assert.ok(paragraph?.children.some(node => node.type === 'linkReference' && node.identifier === 'spec'))
+})
+
+test('a winning link definition moved in a note remains ahead of a duplicate data-image definition', () => {
+  const note = '[^1]: Guide metadata.\n\n    [spec]: https://example.org/first "Original"'
+  const ordered = '# Checklist\n\n1. [spec]: data:image/png;base64,AA==\n\n   See [the source][spec].[^1]\n2. Check again.'
+  const [selected] = sections(note + '\n\n' + ordered)
+  const winning = '[spec]: <https://example.org/first> "Original"' + '\n\n'
+  assert.equal(selected.markdown, winning + ordered + '\n\n' + note)
+  const draft = selected.draftMarkdown!
+  assert.equal(draft, winning + ordered.replace('data:image/png;base64,AA==', '<>') + '\n\n' + note)
+  const tree = fromMarkdown(draft, { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] })
+  const first = tree.children[0]
+  assert.equal(first.type === 'definition' && first.url, 'https://example.org/first')
+  const list = tree.children.find(node => node.type === 'list')
+  assert.equal(list?.ordered, true)
+  assert.equal(list?.children.length, 2)
+  assert.equal(list?.children[0].children[0].type, 'definition')
+  assert.equal(tree.children.find(node => node.type === 'footnoteDefinition')?.identifier, '1')
+})
+
 test('a nested data-image definition keeps its list marker after draft sanitation', () => {
   const markdown = '# Checklist\n\n1. [Scan]: data:image/png;base64,AA==\n\n   Keep this step.\n2. [Show scan][Scan].'
   const [selected] = sections(markdown)
