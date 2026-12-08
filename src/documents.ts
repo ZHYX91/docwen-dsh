@@ -110,6 +110,10 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       let escape = start
       while (escape > block.start && markdown[escape - 1] === '\\') escape--
       if ((start - escape) % 2 !== 0 || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
+      if (/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu.test(target)) {
+        images.push({ start, end, token, alt: '', url: target })
+        continue
+      }
       const relative = target.replaceAll('\\', '/')
       if (!Object.hasOwn(IMAGE_TYPES, path.posix.extname(relative).toLowerCase())) continue
       images.push({ start, end, token, alt: '', url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/') })

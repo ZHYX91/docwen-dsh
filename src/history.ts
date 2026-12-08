@@ -42,12 +42,20 @@ function workspacePath(scope: WorkspaceScope, requested: string, trustedAbsolute
   return absolute
 }
 
+function workspaceKey(scope: WorkspaceScope, locator: string): string {
+  return pathApi(scope.workspaceRoot) === path.win32 ? locator.toLowerCase() : locator
+}
+
+export function workspaceIdentity(scope: WorkspaceScope, requested: string): string {
+  return workspaceKey(scope, workspacePath(scope, requested, false))
+}
+
 /** workspaceFiles also serves outside-workspace files. Limit both the request and its
  * host-resolved identity before transferring any bytes, then verify the snapshot. */
 export async function readWorkspaceFile(
   files: WorkspaceFiles, scope: WorkspaceScope, requested: string, limit: number, signal: AbortSignal,
   trustedAbsolute = false,
-): Promise<Uint8Array> {
+) {
   signal.throwIfAborted()
   const candidate = workspacePath(scope, requested, trustedAbsolute)
   const stat = await files.stat(scope, candidate, signal)
@@ -66,7 +74,7 @@ export async function readWorkspaceFile(
     throw new Error('The workspace file changed or could not be read completely.')
   }
   if (read.data.byteLength > limit) throw new DocWenIssue('input_too_large')
-  return read.data
+  return { bytes: read.data, identity: workspaceKey(scope, candidate) }
 }
 
 interface HistoryMessage {
@@ -242,7 +250,8 @@ export async function replyImages(
       media = IMAGE_TYPES[api.extname(raw).toLowerCase()]
       if (!media) throw new Error(`An image uses an unsupported format: ${url.slice(0, 150)}`)
       try {
-        bytes = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal, canonical !== null)
+        const snapshot = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal, canonical !== null)
+        bytes = snapshot.bytes
       } catch {
         signal.throwIfAborted()
         throw new DocWenIssue('linked_image_unavailable')

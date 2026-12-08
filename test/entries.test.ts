@@ -143,8 +143,8 @@ test('workspace snapshot checks canonical containment before content and rejects
   await assert.rejects(readWorkspaceFile({ ...files, stat: async () => ({ ...stat, bytes: 2 }) }, scope, 'good', 1, signal),
     { code: 'input_too_large' })
   assert.equal(reads, 0)
-  const [byte] = await readWorkspaceFile(files, scope, 'good', 1, signal)
-  assert.equal(byte, 0)
+  const snapshotFile = await readWorkspaceFile(files, scope, './good', 1, signal)
+  assert.deepEqual(snapshotFile, { bytes: Uint8Array.of(0), identity: '/a/work/good' })
   for (const reply of [{ version: 'new' }, { eof: false }, { offset: 1 }, { data: new Uint8Array(0) }]) {
     const adapter = { ...files, readBytes: async () => ({ ...snapshot, ...reply }) }
     await assert.rejects(readWorkspaceFile(adapter, scope, 'good', 1, signal), /changed or could not be read completely/)
@@ -164,7 +164,7 @@ test('workspace lookup interprets drive syntax according to the native workspace
     },
     readBytes: async () => ({ ...stat, offset: 0, eof: true, data: Uint8Array.of(1) }),
   }
-  assert.deepEqual(await readWorkspaceFile(files, linux, 'C:2026.pdf', 1, signal), Uint8Array.of(1))
+  assert.deepEqual((await readWorkspaceFile(files, linux, 'C:2026.pdf', 1, signal)).bytes, Uint8Array.of(1))
   for (const [scope, filename] of [
     [windows, 'C:2026.pdf'],
     [windows, 'D:\\invoice.pdf'],

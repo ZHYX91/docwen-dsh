@@ -22,6 +22,7 @@ import {
   attachmentName,
   completedReply,
   readWorkspaceFile,
+  workspaceIdentity,
   relativeImagePath,
   replyImages,
   selectAttachment,
@@ -379,11 +380,14 @@ export class DocumentTasks {
     if (logicalPath !== undefined && !isPortablePath(logicalPath))
       throw new DocWenIssue('invalid_request', 'Choose a portable logical path for the input.')
     let name: string, bytes: Uint8Array, media: string
+    let workspace: string | undefined
     if (desc.kind === 'workspace') {
       const locator = text(desc.path)
       name = path.posix.basename(locator.replaceAll('\\', '/'))
       media = mediaFor(name)
-      bytes = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
+      const snapshot = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
+      bytes = snapshot.bytes
+      workspace = snapshot.identity
     } else if (desc.kind === 'upload') {
       const file = uploads.get(text(desc.field))
       if (!file) throw new DocWenIssue('file_not_found')
@@ -434,6 +438,7 @@ export class DocumentTasks {
     return {
       name,
       logicalPath,
+      workspaceIdentity: workspace,
       bytes,
       media,
       role: typeof desc.role === 'string' ? desc.role : undefined,
@@ -527,13 +532,16 @@ export class DocumentTasks {
       if (!isRelativeWorkspacePath(workspaceTarget ?? logical)) throw new DocWenIssue('linked_image_unavailable')
       let image = resources.get(logical)
       if (!image) {
-        const selected = sources.filter((s) => s !== source && (s.logicalPath ?? s.name) === logical && IMAGE_MEDIA.has(s.media))
+        const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
+        const selected = images.filter(s => (s.logicalPath ?? (workspaceTarget === undefined ? s.name : undefined)) === logical)
+        if (!selected.length && workspaceTarget !== undefined) {
+          const identity = workspaceIdentity(scope, workspaceTarget)
+          selected.push(...images.filter(s => s.logicalPath === undefined && s.workspaceIdentity === identity))
+        }
         if (!selected.length && (desc.kind === 'upload' || desc.kind === 'attachment')) {
           const basename = path.posix.basename(relative)
           selected.push(
-            ...sources.filter(
-              (s) => s !== source && (s.logicalPath ?? s.name) === basename && IMAGE_MEDIA.has(s.media),
-            ),
+            ...images.filter(s => (s.logicalPath ?? s.name) === basename),
           )
         }
         if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')

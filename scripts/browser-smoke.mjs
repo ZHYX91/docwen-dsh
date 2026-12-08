@@ -141,14 +141,26 @@ async function checkBrowser(host) {
     const coverItem = fileProcessing.getByRole('listitem').filter({ hasText: 'Chapter 1: Draft.png' })
     const [coverPreview] = await Promise.all([
       page.waitForResponse(response => {
-        const query = new URL(response.url()).searchParams
-        return query.get('action') === 'source-preview' && query.get('attachmentName') === 'Chapter 1: Draft.png'
+        const url = new URL(response.url())
+        return url.pathname === '/api/docwen-dsh' && url.searchParams.get('action') === 'source-preview'
+          && url.searchParams.get('sessionId') === host.sessionId && url.searchParams.get('attachmentName') === 'Chapter 1: Draft.png'
       }),
       coverItem.getByRole('button', { name: 'Preview', exact: true }).click(),
     ])
-    assert.ok(coverPreview.ok())
-    const coverBytes = await coverPreview.body()
-    await coverItem.getByRole('img', { name: 'Chapter 1: Draft.png', exact: true }).waitFor()
+    assert.ok(coverPreview.ok(), 'The selected image preview returned HTTP ' + coverPreview.status())
+    assert.match(coverPreview.headers()['content-type'] ?? '', /^image\/png\b/u)
+    const expectedPicture = await coverItem.getByRole('img', { name: 'Chapter 1: Draft.png', exact: true }).evaluate(async image => {
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.naturalWidth
+      canvas.height = image.naturalHeight
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('The browser could not create a 2D canvas.')
+      context.drawImage(image, 0, 0)
+      return { width: canvas.width, height: canvas.height,
+        pixels: Array.from(context.getImageData(0, 0, canvas.width, canvas.height).data) }
+    })
+    assert.deepEqual([expectedPicture.width, expectedPicture.height], [6, 6])
     await operation.selectOption('convert.markdown_source.to_docx')
     const attachedId = await runFromButton(page, host.sessionId, runFile)
     const attachedResponse = await host.request(host.uri('file', { resultId: attachedId }))
@@ -158,7 +170,7 @@ async function checkBrowser(host) {
     assert.match(attachmentDocument, /Attached note/u)
     assert.equal([...attachmentDocument.matchAll(/<w:drawing(?:\s|>)/gu)].length, 2)
     const media = Object.entries(attachedDocx).filter(([name]) => name.startsWith('word/media/'))
-    const imageCheck = await page.evaluate(async ({ source, media }) => {
+    const imageCheck = await page.evaluate(async ({ expected, media }) => {
       async function decode(bytes) {
         const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)]))
         try {
@@ -172,7 +184,6 @@ async function checkBrowser(host) {
           return { width, height, pixels: context.getImageData(0, 0, width, height).data }
         } finally { bitmap.close() }
       }
-      const expected = await decode(source)
       const pictures = await Promise.all(media.map(async ([name, bytes]) => {
         try {
           const { width, height, pixels } = await decode(bytes)
@@ -182,7 +193,7 @@ async function checkBrowser(host) {
         } catch (error) { return { name, error: String(error) } }
       }))
       return { source: { width: expected.width, height: expected.height }, pictures }
-    }, { source: Array.from(coverBytes), media: media.map(([name, bytes]) => [name, Array.from(bytes)]) })
+    }, { expected: expectedPicture, media: media.map(([name, bytes]) => [name, Array.from(bytes)]) })
     assert.ok(imageCheck.pictures.some(image => image.match),
       'No Word media matched the source preview dimensions and pixels. ' + JSON.stringify(imageCheck))
     const removeFile = fileProcessing.getByRole('button', { name: 'Remove', exact: true })

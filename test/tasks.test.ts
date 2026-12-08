@@ -397,6 +397,55 @@ test('workspace and multipart names reach Machine under portable aliases without
   }
 })
 
+test('Markdown reuses selected workspace images by path when their basenames match', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-workspace-linked-images-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const note = 'docs/note.md'
+  const coverA = 'docs/a/cover.png'
+  const coverB = 'docs/b/cover.png'
+  const contents = new Map([
+    [note, '![A](a/cover.png)\n![B](b/cover.png)'],
+    [coverA, 'from A'],
+    [coverB, 'from B'],
+  ].map(([name, contents]) => ['/workspace/' + name, Buffer.from(contents)]))
+  const stats: string[] = []
+  const reads: string[] = []
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+  service.ports.workspaceFiles.stat = async (scope, file) => {
+    assert.equal(scope.workspaceRoot, '/workspace')
+    stats.push(file)
+    return { absolutePath: file, version: 'fixture', bytes: contents.get(file)!.byteLength }
+  }
+  service.ports.workspaceFiles.readBytes = async (scope, file) => {
+    assert.equal(scope.workspaceRoot, '/workspace')
+    reads.push(file)
+    const data = contents.get(file)!
+    return { absolutePath: file, version: 'fixture', bytes: data.byteLength, data, offset: 0, eof: true }
+  }
+  try {
+    const response = await dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+      body: JSON.stringify({ action: 'process', capabilityId: EXPORT,
+        sources: [note, './docs/b/cover.png', coverA].map(path => ({ kind: 'workspace', path })) }),
+    }))
+    const result = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(result))
+    const selected = [note, coverB, coverA].map(name => '/workspace/' + name)
+    assert.deepEqual(stats, selected)
+    assert.deepEqual(reads, selected)
+    assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png', 'images/asset-3.png']])
+    const word = await service.store.read('s', result.id, result.primary, signal)
+    assert.equal(word.bytes.toString(), '![A](images/asset-3.png)\n![B](images/asset-2.png)from Bfrom A')
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('multipart basenames remain distinct in Markdown and support standard escaped resource paths', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-names-'))
   const { service, plannedInputNames } = harness(root, 'ok')

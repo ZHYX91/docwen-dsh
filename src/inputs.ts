@@ -19,6 +19,7 @@ export function mediaFor(name: string): string {
 export interface Source {
   name: string
   logicalPath?: string
+  workspaceIdentity?: string
   media: string
   bytes: Uint8Array
   role?: string

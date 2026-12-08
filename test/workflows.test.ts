@@ -16,6 +16,12 @@ test('selects inline and reference-style images but leaves code and ordinary lin
   ])
 })
 
+test('omits an inline Wiki image from quoted text without changing the source', () => {
+  const markdown = 'Cover text.\n\n![[data:image/png;base64,AQID]]'
+  assert.deepEqual(sections(markdown), [{ label: 'entire', markdown, draftMarkdown: 'Cover text.\n\n' }])
+  assert.deepEqual(imageTargets(markdown), [{ token: '![[data:image/png;base64,AQID]]', url: 'data:image/png;base64,AQID' }])
+})
+
 test('recognizes literal relative Wiki image paths alongside CommonMark images', () => {
   const wiki = '![[images/_Progress_ 100%25.PNG]]'
   const markdown = [
