@@ -76,6 +76,17 @@ type Span = { start: number; end: number }
 type ImageTarget = { token: string; url: string }
 type ImageReference = Span & { token: string; alt: string; url?: string; dimensions?: string; linkOnly?: boolean }
 const inlineImage = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu
+const structuralEscape = /\\([#?%<>\\])/gu
+
+function imageDestination(token: string, node: { type: 'image' | 'definition'; url: string }): string {
+  // CommonMark removes these escapes, so protect their literal URI characters before parsing.
+  const protectedToken = token.replace(structuralEscape, (_match, char: string) => encodeURIComponent(char))
+  if (protectedToken === token) return node.url
+  // The source span begins after its container marker, but continuation lines can retain it.
+  const block = fromMarkdown(protectedToken.replace(/(\r\n|\r|\n)(?:[ \t]*>[ \t]?)+/gu, '$1')).children[0]
+  const parsed = node.type === 'image' && block?.type === 'paragraph' ? block.children[0] : block
+  return parsed?.type === node.type ? parsed.url : node.url
+}
 
 export function markdownImages(markdown: string, tree = fromMarkdown(markdown)): ImageReference[] {
   const definitions = new Map<string, string>()
@@ -89,14 +100,17 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end })
       if (node.type === 'image' || node.type === 'imageReference') {
         const image = { start, end, token: markdown.slice(start, end), alt: node.alt ?? '' }
-        images.push(node.type === 'image' ? { ...image, url: node.url } : { ...image, reference: node.identifier })
+        images.push(node.type === 'image' ? { ...image, url: imageDestination(image.token, node) }
+          : { ...image, reference: node.identifier })
         excluded.push({ start, end })
       }
       if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
         excluded.push({ start, end })
       }
+      if (node.type === 'definition' && !definitions.has(node.identifier)) {
+        definitions.set(node.identifier, imageDestination(markdown.slice(start, end), node))
+      }
     }
-    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url)
     if ('children' in node) node.children.forEach(walk)
   }
   walk(tree)
@@ -120,7 +134,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       const [token, embedded, target, label] = match
       const start = block.start + match.index
       const end = start + token.length
-      if (!wikiVisible(start, end, block.start) || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
+      if (!wikiVisible(start, end, block.start)) continue
       if (inlineImage.test(target)) {
         images.push({ start, end, token, alt: label ?? '', url: target, ...(!embedded && { linkOnly: true }) })
         continue
@@ -128,7 +142,8 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       if (!embedded) continue
       const fields = label?.split('|') ?? []
       const size = /^(\d+)(?:x(\d*))?$/u.exec(fields.at(-1)?.trim() ?? '')
-      const relative = target.replaceAll('\\', '/')
+      const relative = target.replace(structuralEscape, '$1').replaceAll('\\', '/')
+      if (/^(?:\/|[a-z]:\/|[a-z][a-z\d+.-]*:\/{2})/iu.test(relative)) continue
       if (!Object.hasOwn(IMAGE_TYPES, path.posix.extname(relative).toLowerCase())) continue
       const alt = (size ? fields.slice(0, -1).join('|') : label ?? '').trim()
       images.push({ start, end, token, alt,
@@ -153,7 +168,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       if (paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) continue
       const node = paragraph.children[0]
       if (node.type !== 'image' || node.position?.end.offset !== masked.length) continue
-      images.push({ start, end, token: markdown.slice(start, end), alt: node.alt ?? '', url: node.url,
+      images.push({ start, end, token: markdown.slice(start, end), alt: node.alt ?? '', url: imageDestination(masked, node),
         dimensions: match[1] + 'x' + match[2] })
     }
   }

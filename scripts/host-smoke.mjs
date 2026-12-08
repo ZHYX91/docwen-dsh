@@ -160,7 +160,9 @@ export async function withInstalledHost(options, callback) {
       : await realpath(binary)
     await access(docwen)
     await mkdir(workspace)
-    await writeFile(path.join(workspace, 'figure.png'), Buffer.from(bluePng, 'base64'))
+    for (const name of ['figure.png', 'figure#notes.png']) {
+      await writeFile(path.join(workspace, name), Buffer.from(bluePng, 'base64'))
+    }
     const npm = await npmCli()
     const tarball = options.tarball ?? process.env.DOCWEN_DSH_TEST_PACKAGE ?? (await pack(packageDir, root, npm))
     const fixture = await pack(path.join(packageDir, 'test/fixtures/session-history'), root, npm)

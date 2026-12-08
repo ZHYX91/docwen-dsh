@@ -810,7 +810,7 @@ test('multipart basenames remain distinct in Markdown and support standard escap
   }
 })
 
-test('reply and Markdown conversions preserve image sizes while resolving URI path decorations', async () => {
+test('reply and Markdown conversions preserve image sizes and escaped filenames with real URI decorations', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-uri-paths-'))
   const { service, plannedInputNames } = harness(root, 'ok')
   const { routeHandler } = await import('../src/host.js')
@@ -818,16 +818,21 @@ test('reply and Markdown conversions preserve image sizes while resolving URI pa
   const signal = new AbortController().signal
   const note = '/workspace/note.md'
   const images = new Map([
-    ['/workspace/images/cover.png', Buffer.from('cover')],
+    ['/workspace/images/cover#details.png', Buffer.from('cover')],
     ['/workspace/images/chart.png', Buffer.from('chart')],
     ['/workspace/images/Scan#Q?.png', Buffer.from('escaped')],
     ['/workspace/images/Wiki #?.png', Buffer.from('wiki')],
+    ['/workspace/images/Reference#Q?%23.png', Buffer.from('reference')],
   ])
+  const definition = '[photo]: <images/Reference\\#Q\\?\\%23.png?cache=1> "Image title"'
   let markdown = Buffer.from([
-    '![Center](images/cover.png#center =30x15)',
+    '![Center](images/cover\\#details.png#center =30x15)',
     '![Width](images/chart.png?width=640#caption)',
     '![Literal](images/Scan%23Q%3F.png?cache=1)',
-    '![[images/Wiki #?.png|Wiki alt|20x10]]',
+    '![[images/Wiki \\#\\?.png|Wiki alt|20x10]]',
+    '![Reference][photo]',
+    '',
+    definition,
   ].join('\n'))
   const reads: string[] = []
   const stat = (file: string) => {
@@ -866,10 +871,10 @@ test('reply and Markdown conversions preserve image sizes while resolving URI pa
         ? 'images/asset-' + (i + 2) + '.png' : 'images/image-' + (i + 1) + '.png')
       assert.deepEqual(plannedInputNames.at(-1), [action === 'process' ? 'note.md' : 'Conversation.md', ...assets])
       const word = await service.store.read('s', result.id, result.primary, signal)
-      const sizes = [' =30x15', '', '', ' =20x10']
-      const rendered = ['Center', 'Width', 'Literal', 'Wiki alt']
+      const sizes = [' =30x15', '', '', ' =20x10', '']
+      const rendered = ['Center', 'Width', 'Literal', 'Wiki alt', 'Reference']
         .map((alt, i) => '![' + alt + '](' + assets[i] + sizes[i] + ')').join('\n')
-      assert.equal(word.bytes.toString(), rendered + 'coverchartescapedwiki')
+      assert.equal(word.bytes.toString(), rendered + '\n\n' + definition + 'coverchartescapedwikireference')
     }
 
     for (const url of ['?width=640', '%2Foutside.png?width=640', '%2e%2e/outside.png#center', 'https://example.test/cover.png#center']) {

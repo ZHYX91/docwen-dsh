@@ -104,6 +104,27 @@ test('retains supported image dimensions and text when binding or quoting a sect
     draftMarkdown: ['Chart', '', 'Reading', 'Tall', 'Label\\|details', ...literals].join('\n\n') }])
 })
 
+test('image destinations protect escaped URI punctuation and leave real decorations intact', () => {
+  const inline = '![Label \\#1](images/my\\#file.png#center)'
+  const even = '![Even](images/dir\\\\#caption)'
+  const reference = '![Detail][photo]'
+  const sized = '![Size](<images/scan\\<draft\\>.png?size=original> =10x)'
+  const wiki = '![[\\#my\\?file\\%23.png]]'
+  const definition = '[photo]: <images/my\\%23\\?file.png?max=10#end> "My picture"'
+  const markdown = [inline, even, reference, sized, wiki, definition].join('\n\n')
+  assert.deepEqual(imageTargets(markdown), [
+    { token: inline, url: 'images/my%23file.png#center' },
+    { token: even, url: 'images/dir%5C#caption' },
+    { token: reference, url: 'images/my%2523%3Ffile.png?max=10#end' },
+    { token: sized, url: 'images/scan%3Cdraft%3E.png?size=original' },
+    { token: wiki, url: '%23my%3Ffile%2523.png' },
+  ])
+  const bound = bindImagePaths(markdown, new Map([[inline, 'images/asset.png']]))
+  assert.ok(bound.markdown.startsWith('![Label #1](images/asset.png)'))
+  const nested = '> ![Detail][photo]\n>\n> [photo]:\n>   <images/my\\#file.png>\n>   "My picture"'
+  assert.deepEqual(imageTargets(nested), [{ token: reference, url: 'images/my%23file.png' }])
+})
+
 test('selects an immutable conversation image and a bounded workspace image independently', async () => {
   const scope = { workspaceRoot: '/projects/current', sessionId: 'session' }
   const signal = new AbortController().signal
