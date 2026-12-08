@@ -4,6 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
+import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { collectBundle, hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
@@ -265,8 +268,52 @@ test('a definition inside a blockquote can still travel across a section boundar
   const next = '# B\n\n> [target]: <https://example.test/path?a=1&b=2>\n>   "Nested title"\n>\n> This quote stays.'
   const selected = sections(first + next)
   assert.deepEqual(selected[0], { title: 'A', markdown: first + '[target]: <https://example.test/path?a=1&#38;b=2> "Nested title"' })
-  assert.match(selected[1].markdown, /> This quote stays\.$/u)
-  assert.doesNotMatch(selected[1].markdown, /example\.test/u)
+  assert.deepEqual(selected[1], { title: 'B', markdown: next })
+})
+
+test('a nested definition preserves both ordered-list items and is copied only when needed elsewhere', () => {
+  const intro = '# Intro\n\nSee [the source][spec].\n\n'
+  const checklist = '# Checklist\n\n1. [spec]: https://example.org/spec\n\n   Preserve this step in the list.\n2. Check again.'
+  const selected = sections(intro + checklist)
+  assert.deepEqual(selected, [
+    { title: 'Intro', markdown: intro + '[spec]: <https://example.org/spec>' },
+    { title: 'Checklist', markdown: checklist },
+  ])
+  const list = fromMarkdown(selected[1].markdown).children.find(node => node.type === 'list')
+  assert.equal(list?.ordered, true)
+  assert.equal(list?.children.length, 2)
+  const reused = checklist + ' See [the source][spec].'
+  assert.equal(sections(intro + reused)[1].markdown, reused)
+})
+
+test('a nested data-image definition keeps its list marker after draft sanitation', () => {
+  const markdown = '# Checklist\n\n1. [Scan]: data:image/png;base64,AA==\n\n   Keep this step.\n2. [Show scan][Scan].'
+  const [selected] = sections(markdown)
+  assert.equal(selected.markdown, markdown)
+  const draft = '# Checklist\n\n1. [Scan]: <>\n\n   Keep this step.\n2. Show scan.'
+  assert.equal(selected.draftMarkdown, draft)
+  const list = fromMarkdown(draft).children.find(node => node.type === 'list')
+  assert.equal(list?.ordered, true)
+  assert.equal(list?.children.length, 2)
+  assert.equal(list?.children[0].children[0].type, 'definition')
+})
+
+test('appending selected definitions closes a genuine EOF fence without changing code text', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const header = '[guide]: https://example.org/guide "Guide"\n\n[^1]: Supporting note.\n\n'
+  const body = '# Final\n\nSee [guide][guide].[^1]\n\n~~~text\nCode [guide] and [^1].\n\n'
+  const [selected] = sections(header + body)
+  assert.equal(selected.markdown, body + '~~~\n\n[^1]: Supporting note.\n\n[guide]: https://example.org/guide "Guide"')
+  const before = fromMarkdown(header + body, opts).children
+  const after = fromMarkdown(selected.markdown, opts).children
+  assert.equal(after.find(node => node.type === 'code')?.value, before.find(node => node.type === 'code')?.value)
+  assert.equal(after.find(node => node.type === 'definition')?.url, 'https://example.org/guide')
+  assert.equal(after.find(node => node.type === 'footnoteDefinition')?.identifier, '1')
+  const prose = after.find(node => node.type === 'paragraph')
+  assert.ok(prose?.children.some(node => node.type === 'linkReference'))
+  assert.ok(prose?.children.some(node => node.type === 'footnoteReference'))
+  const noDependencies = '# Example\n\n~~~text\nLeave this open.'
+  assert.equal(sections(noDependencies)[0].markdown, noDependencies)
 })
 
 test('the chosen footnote keeps its link definitions and the draft drops image-only definitions', () => {

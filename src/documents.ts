@@ -175,6 +175,20 @@ function markdownNotes(markdown: string, tree: Nodes): MarkdownNote[] {
   return notes
 }
 
+function openTopLevelFence(markdown: string, block: Nodes | undefined): string | undefined {
+  if (block?.type !== 'code') return
+  const code = markdown.slice(block.position?.start.offset, block.position?.end.offset)
+  const opening = /^(?:\x60{3,}|~{3,})/u.exec(code)?.[0]
+  if (!opening) return
+  const finalBreak = Math.max(code.lastIndexOf('\n'), code.lastIndexOf('\r'))
+  const closing = finalBreak >= 0 ? /^ {0,3}(\x60{3,}|~{3,})[ \t]*$/u.exec(code.slice(finalBreak + 1))?.[1] : undefined
+  if (!closing || closing[0] !== opening[0] || closing.length < opening.length) return opening
+}
+
+function fenceCloser(markdown: string, marker: string, newline: string) {
+  return (/[\r\n]$/u.test(markdown) ? '' : newline) + marker
+}
+
 /** Preserve visible labels and definition destinations while giving each reply its own reference IDs. */
 export function isolateReplyMarkdown(parts: string[]): string[] {
   if (parts.length < 2) return parts
@@ -223,19 +237,8 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
     }
 
     // An EOF-terminated top-level code fence is valid alone but needs a closer before another reply.
-    const last = tree.children.at(-1)
-    if (index < parts.length - 1 && last?.type === 'code') {
-      const code = markdown.slice(last.position?.start.offset, last.position?.end.offset)
-      const opening = /^(?:\x60{3,}|~{3,})/u.exec(code)?.[0]
-      if (opening) {
-        const finalBreak = Math.max(code.lastIndexOf('\n'), code.lastIndexOf('\r'))
-        const closing = finalBreak >= 0 ? /^ {0,3}(\x60{3,}|~{3,})[ \t]*$/u.exec(code.slice(finalBreak + 1))?.[1] : undefined
-        if (!closing || closing[0] !== opening[0] || closing.length < opening.length) {
-          const newline = /[\r\n]$/u.test(markdown) ? '' : '\n'
-          edits.push({ start: markdown.length, end: markdown.length, value: newline + opening })
-        }
-      }
-    }
+    const fence = index < parts.length - 1 ? openTopLevelFence(markdown, tree.children.at(-1)) : undefined
+    if (fence) edits.push({ start: markdown.length, end: markdown.length, value: fenceCloser(markdown, fence, '\n') })
 
     let cursor = 0
     const pieces: string[] = []
@@ -268,6 +271,7 @@ function sectionBody(markdown: string): string {
 }
 
 type MarkdownEdit = Span & { value: string }
+type SectionLinkDefinition = Span & { markdown: string; dataImage: boolean; isRoot: boolean; attachedNote?: number }
 
 function* spansBetween<T extends Span>(spans: T[], start: number, end: number) {
   let low = 0
@@ -298,9 +302,10 @@ export function sections(markdown: string): DocumentSection[] {
   const tree = fromMarkdown(markdown, noteSyntax)
   const topLevel = new Set(tree.children.map(node => node.position?.start.offset))
   const media: (Span & { alt: string })[] = markdownImages(markdown, tree)
-  const links = new Map<string, Span & { markdown: string; dataImage: boolean }>()
+  const links = new Map<string, SectionLinkDefinition>()
   const linkUses: (Span & { id: string; image: boolean; label: string; attachedNote?: number })[] = []
   const omittedLinks: MarkdownEdit[] = []
+  const emptiedImageDefinitions: MarkdownEdit[] = []
   function definitionSpan(start: number, end: number) {
     const lineStart = Math.max(markdown.lastIndexOf('\n', start - 1), markdown.lastIndexOf('\r', start - 1)) + 1
     return { start: lineStart, end }
@@ -317,13 +322,18 @@ export function sections(markdown: string): DocumentSection[] {
       if (node.type === 'definition') {
         const isRoot = topLevel.has(start)
         const span = isRoot ? definitionSpan(start, end) : { start, end }
-        omittedLinks.push(isRoot ? omittedBlock(span) : { ...span, value: '' })
+        const dataImage = /^data:image\//iu.test(node.url)
+        if (isRoot) omittedLinks.push(omittedBlock(span))
+        else if (dataImage) {
+          const label = /^\[(?:\\.|[^[\]\\])+\](?=:)/su.exec(markdown.slice(start, end))?.[0]
+          emptiedImageDefinitions.push({ ...span, value: (label ?? '[' + node.identifier + ']') + ': <>' })
+        }
         if (!links.has(node.identifier)) {
           // Nested definitions may have continuation lines with blockquote or list markers.
           const encode = (text: string) => text.replace(/[&<>"\\\x00-\x1f]/gu, char => '&#' + char.charCodeAt(0) + ';')
           const definition = isRoot ? markdown.slice(span.start, span.end)
             : '[' + node.identifier + ']: <' + encode(node.url) + '>' + (node.title == null ? '' : ' "' + encode(node.title) + '"')
-          links.set(node.identifier, { ...span, markdown: definition, dataImage: /^data:image\//iu.test(node.url) })
+          links.set(node.identifier, { ...span, markdown: definition, dataImage, isRoot, attachedNote })
         }
       }
       if (node.type === 'linkReference' || node.type === 'imageReference') {
@@ -361,11 +371,14 @@ export function sections(markdown: string): DocumentSection[] {
   }
   const references = notes.filter(note => !note.definition)
   const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
-  const mediaEdits = media.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) }))
+  const mediaEdits = [...emptiedImageDefinitions, ...media.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) }))]
   const previewEdits = [...omittedNotes, ...omittedLinks].sort(order)
   const draftEdits = [...previewEdits, ...mediaEdits].sort(order)
   const noteDraftEdits = [...omittedLinks, ...mediaEdits].sort(order)
   const newline = /\r\n|\r|\n/u.exec(markdown)?.[0] ?? '\n'
+  const lastBlock = tree.children.at(-1)
+  const fenceStart = lastBlock?.position?.start.offset
+  const fence = openTopLevelFence(markdown, lastBlock)
   const content = (start: number, end: number) => {
     const selected = new Set<Span>()
     for (const { prefix, id } of spansBetween(references, start, end)) {
@@ -380,9 +393,16 @@ export function sections(markdown: string): DocumentSection[] {
     for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
       const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
-      const linked = Array.from(ids, id => links.get(id)).filter(definition => definition !== undefined).sort(order)
+      const linked = Array.from(ids, id => links.get(id)).filter((definition): definition is SectionLinkDefinition => {
+        if (!definition) return false
+        if (definition.isRoot) return true
+        const included = definition.attachedNote === undefined ? definition.start >= start && definition.end <= end
+          : attachments.some(note => definition.start >= note.start && definition.end <= note.end)
+        return !included
+      }).sort(order)
       if (!attachments.length && !linked.length) return body
-      const text = body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
+      const text = fence && fenceStart !== undefined && fenceStart >= start && fenceStart < end
+        ? body + fenceCloser(body, fence, newline) : body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
       const notes = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
       return [text, ...notes, ...linked.map(definition => definition.markdown)].join(newline + newline)
     }
