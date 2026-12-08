@@ -102,7 +102,7 @@ export function apply(ctx) {
         throw new Error('The installed host did not preserve both names for one attachment ID.')
       }
       const linkedNote = await ctx.attachments.saveFile({
-        name: 'linked-note.md', data: Buffer.from('# Attached note\n\n![Session](session.png)\n\n![Cover](images/Chapter%201%3A%20Draft.png)'),
+        name: 'linked-note.md', data: Buffer.from('# Attached note\n\n![Session](session.png)\n\n![[images/Chapter 1: Draft.png]]'),
       })
       const ambiguousNote = await ctx.attachments.saveFile({
         name: 'ambiguous-note.md', data: Buffer.from('# Ambiguous note\n\n![First](a/session.png)\n\n![Second](b/session.png)'),

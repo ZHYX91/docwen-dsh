@@ -330,7 +330,7 @@ test('preview and run disambiguate attachment filenames within the current conve
     const saved = await service.run('other', request, signal, current)
     assert.equal(saved.label, pdf + ' (+1)')
     assert.deepEqual(reads, ['one.txt', chapter, pdf, 'new.pdf'])
-    assert.deepEqual(plannedInputNames, [['source-1-1.pdf', 'new.pdf']])
+    assert.deepEqual(plannedInputNames, [['Chapter 1_ Draft.pdf', 'new.pdf']])
     await assert.rejects(service.run('other', request, signal), { code: 'file_not_found' })
   } finally {
     await service.dispose()
@@ -340,8 +340,13 @@ test('preview and run disambiguate attachment filenames within the current conve
 
 test('only implicit basenames can be mapped to a portable logical path', () => {
   const input = (name: string, logicalPath?: string) => ({ name, logicalPath, media: PDF, bytes: new Uint8Array() })
-  assert.deepEqual(assignInputs(merge, [input('Chapter 1: Draft.pdf'), input('report.pdf', 'source-1-1.pdf')])
-    .map(item => item.name), ['source-1-2.pdf', 'source-1-1.pdf'])
+  assert.deepEqual(assignInputs(merge, [
+    input('Chapter 1: Draft.pdf'), input('Chapter 1? Draft.pdf'), input('report.pdf', 'chapter 1_ draft.pdf/peer.pdf'),
+    input('NUL.pdf'), input('Rough draft.pdf. '), input('clean.pdf'),
+  ]).map(item => item.name), [
+    'Chapter 1_ Draft-2.pdf', 'Chapter 1_ Draft-3.pdf', 'chapter 1_ draft.pdf/peer.pdf',
+    '_NUL.pdf', 'Rough draft.pdf', 'clean.pdf',
+  ])
   assert.throws(() => assignInputs(merge, [input('chapter.pdf', 'Chapter 1: Draft.pdf'), input('report.pdf')]), /nonportable/)
   assert.throws(() => assignInputs(merge, [input('../Chapter 1: Draft.pdf'), input('report.pdf')]), /nonportable/)
 })
@@ -374,7 +379,7 @@ test('workspace and multipart names reach Machine under portable aliases without
     const reply = await dispatch(makeRequest(names[1]))
     assert.equal(reply.status, 200)
     assert.equal((await reply.json()).label, names[0] + ' (+1)')
-    assert.deepEqual(plannedInputNames, [['source-1-1.pdf', 'source-2-1.pdf']])
+    assert.deepEqual(plannedInputNames, [['Invoice_2026.pdf', 'Chapter 2_ Upload.pdf']])
     for (const request of [
       makeRequest('folder/' + names[1]),
       makeRequest(names[1], 'unsafe: Logical.pdf'),
@@ -404,6 +409,7 @@ test('multipart basenames remain distinct in Markdown and support standard escap
     '![Colon](Invoice%3A2026.png)',
     '![Bare percent](<Progress 100%.png>)',
     '![Escaped percent](Progress%20100%25.png)',
+    '![[Progress%22.png]]',
   ]
   const resources = [
     ['Progress%22.png', 'literal'],
@@ -411,9 +417,9 @@ test('multipart basenames remain distinct in Markdown and support standard escap
     ['Invoice:2026.png', 'colon'],
     ['Progress 100%.png', 'percent'],
   ]
-  function request(markdown: string) {
+  function request(markdown: string, images = resources) {
     const form = new FormData()
-    const sources = [['note.md', markdown], ...resources].map(([name, content], i) => {
+    const sources = [['note.md', markdown], ...images].map(([name, content], i) => {
       const field = 'file' + i
       form.append(field, new File([content], name), field)
       return { kind: 'upload', name, field }
@@ -437,6 +443,7 @@ test('multipart basenames remain distinct in Markdown and support standard escap
       '![Colon](images/asset-4.png)',
       '![Bare percent](images/asset-5.png)',
       '![Escaped percent](images/asset-5.png)',
+      '![](images/asset-2.png)',
     ].join('\n') + 'literalquotecolonpercent')
 
     for (const url of ['https://example.test/cover.png', '%2Fcover.png', '%2e%2e/cover.png', 'cover%00.png']) {
@@ -444,7 +451,16 @@ test('multipart basenames remain distinct in Markdown and support standard escap
       assert.equal(rejected.status, 422)
       assert.equal((await rejected.json()).code, 'linked_image_unavailable')
     }
+    const missing = await dispatch(request('![[not-provided.png]]', []))
+    assert.equal(missing.status, 422)
+    assert.equal((await missing.json()).code, 'markdown_image_missing')
     assert.equal(plannedInputNames.length, 1)
+
+    const omitted = await dispatch(request('![image omitted]()', []))
+    const omittedResult = await omitted.json()
+    assert.equal(omitted.status, 200, JSON.stringify(omittedResult))
+    assert.deepEqual(plannedInputNames.at(-1), ['note.md'])
+    assert.equal((await service.store.read('s', omittedResult.id, omittedResult.primary, signal)).bytes.toString(), 'image omitted')
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -783,17 +799,17 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
 
 test('archives verified members under their original relative names, with no successful partial ZIP', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-archive-'))
-  const { service } = harness(root, 'ok')
+  const { service, plannedInputNames } = harness(root, 'ok')
   try {
     const { unzipSync } = await import('fflate')
     const { routeHandler } = await import('../src/host.js')
     const dispatch = routeHandler(service)
     const id = randomUUID(), staged = await service.store.staging('s')
-    const md = Buffer.from('![synthetic](assets/图.png)\n')
+    const md = Buffer.from('![[assets/图 100%25.png]]\n')
     const image = Buffer.from('synthetic asset bytes')
     const members = [
       { id: 'note', path: 'note.md', media: 'text/markdown', data: md },
-      { id: 'image', path: 'assets/图.png', media: 'image/png', data: image },
+      { id: 'image', path: 'assets/图 100%25.png', media: 'image/png', data: image },
     ]
     const files = path.join(staged, 'files')
     await mkdir(path.join(files, 'assets'), { recursive: true })
@@ -814,6 +830,12 @@ test('archives verified members under their original relative names, with no suc
     const entries = unzipSync(zip)
     assert.deepEqual(Object.keys(entries), members.map(m => m.path))
     for (const m of members) assert.deepEqual(Buffer.from(entries[m.path]), m.data)
+    const signal = new AbortController().signal
+    const converted = await service.run('s', { action: 'process', capabilityId: EXPORT,
+      sources: [{ kind: 'result', resultId: id, artifactId: 'note' }] }, signal)
+    assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png']])
+    assert.equal((await service.store.read('s', converted.id, converted.primary, signal)).bytes.toString(),
+      '![](images/asset-2.png)\n' + image.toString())
     const openDownload = await dispatch(new Request(endpoint))
     const reader = openDownload.body!.getReader()
     assert.equal((await reader.read()).done, false)

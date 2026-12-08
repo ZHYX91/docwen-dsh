@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as markdownText } from 'mdast-util-to-string'
 import type { Nodes } from 'mdast'
+import { IMAGE_TYPES } from './media.js'
 import { DOCX, MARKDOWN, object, objects, text, type Input } from './machine.js'
 
 export { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
@@ -67,29 +68,68 @@ export async function snapshot(
   }
 }
 
-interface ImageTarget {
-  token: string
-  url: string
-}
+type Span = { start: number; end: number }
+type ImageTarget = { token: string; url: string }
+type ImageReference = Span & { token: string; alt: string; url?: string }
 
-export function imageTargets(markdown: string): ImageTarget[] {
-  const tree = fromMarkdown(markdown)
+export function markdownImages(markdown: string, tree = fromMarkdown(markdown)): ImageReference[] {
   const definitions = new Map<string, string>()
-  const images: { token: string; url?: string; reference?: string }[] = []
-  const walk = (node: Nodes) => {
-    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url)
-    if (node.type === 'image' || node.type === 'imageReference') {
-      const token = markdown.slice(node.position?.start.offset, node.position?.end.offset)
-      images.push(node.type === 'image' ? { token, url: node.url } : { token, reference: node.identifier })
+  const images: (ImageReference & { reference?: string })[] = []
+  const blocks: Span[] = []
+  const excluded: Span[] = []
+  function walk(node: Nodes) {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start !== undefined && end !== undefined) {
+      if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end })
+      if (node.type === 'image' || node.type === 'imageReference') {
+        const image = { start, end, token: markdown.slice(start, end), alt: node.alt ?? '' }
+        images.push(node.type === 'image' ? { ...image, url: node.url } : { ...image, reference: node.identifier })
+        excluded.push({ start, end })
+      }
+      if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
+        excluded.push({ start, end })
+      }
     }
+    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url)
     if ('children' in node) node.children.forEach(walk)
   }
   walk(tree)
-  return images.map(image => {
-    const url = image.url ?? definitions.get(image.reference ?? '')
-    if (!url) throw new Error('An image reference has no destination.')
-    return { token: image.token, url }
+
+  // Wiki embeds use literal file paths. Inspect authored punctuation inside Markdown text blocks
+  // so Markdown escapes, code, and ordinary link syntax retain their original meaning.
+  let exclusion = 0
+  for (const block of blocks) {
+    const text = markdown.slice(block.start, block.end)
+    for (const match of text.matchAll(/!\[\[([^[\]|\x00-\x1f]+)\]\]/gu)) {
+      const [token, target] = match
+      const start = block.start + match.index
+      const end = start + token.length
+      while (excluded[exclusion]?.end <= start) exclusion++
+      if (excluded[exclusion]?.start < end) continue
+      let escape = start
+      while (escape > block.start && markdown[escape - 1] === '\\') escape--
+      if ((start - escape) % 2 !== 0 || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
+      const relative = target.replaceAll('\\', '/')
+      if (!Object.hasOwn(IMAGE_TYPES, path.posix.extname(relative).toLowerCase())) continue
+      images.push({ start, end, token, alt: '', url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/') })
+    }
+  }
+  return images.sort((a, b) => a.start - b.start).map(({ reference, ...image }) =>
+    reference === undefined ? image : { ...image, url: definitions.get(reference) },
+  )
+}
+
+export function imageTargets(markdown: string, images = markdownImages(markdown)): ImageTarget[] {
+  return images.flatMap(({ token, url }) => {
+    if (url === '') return []
+    if (url === undefined) throw new Error('An image reference has no destination.')
+    return [{ token, url }]
   })
+}
+
+export function imageDescription(alt: string): string {
+  return alt.replace(/[\\\x60*_{}\[\]<>#+.!|()~&=-]/gu, '\\$&')
 }
 
 export type DocumentSection = { markdown: string; draftMarkdown?: string } & (
@@ -98,18 +138,7 @@ export type DocumentSection = { markdown: string; draftMarkdown?: string } & (
 
 export function sections(markdown: string): DocumentSection[] {
   const tree = fromMarkdown(markdown)
-  const images: { start: number; end: number; alt: string }[] = []
-  const collectImages = (node: Nodes) => {
-    if (node.type === 'image' || node.type === 'imageReference') {
-      const start = node.position?.start.offset
-      const end = node.position?.end.offset
-      if (start !== undefined && end !== undefined) {
-        images.push({ start, end, alt: (node.alt ?? '').replace(/[\\`*_{}\[\]<>#+.!|()~-]/gu, '\\$&') })
-      }
-    }
-    if ('children' in node) node.children.forEach(collectImages)
-  }
-  collectImages(tree)
+  const images = markdownImages(markdown, tree)
   let nextImage = 0
   const content = (start: number, end: number) => {
     const section = markdown.slice(start, end)
@@ -117,7 +146,7 @@ export function sections(markdown: string): DocumentSection[] {
     const parts: string[] = []
     let cursor = start
     for (let image = images[nextImage]; image && image.start < end; image = images[++nextImage]) {
-      parts.push(markdown.slice(cursor, image.start), image.alt)
+      parts.push(markdown.slice(cursor, image.start), imageDescription(image.alt))
       cursor = image.end
     }
     parts.push(markdown.slice(cursor, end))

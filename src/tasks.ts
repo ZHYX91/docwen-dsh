@@ -8,6 +8,7 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
+  markdownImages,
   isPortablePath,
   MAX_DOCUMENT,
   MAX_RESULT,
@@ -507,8 +508,9 @@ export class DocumentTasks {
     if (index < 0) return
     const source = sources[index]
     const markdown = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes)
-    const targets = imageTargets(markdown)
-    if (!targets.length) return
+    const references = markdownImages(markdown)
+    if (!references.length) return
+    const targets = imageTargets(markdown, references)
     if (targets.length > 64) throw new Error('The Markdown references more than 64 images.')
     const desc = descriptors[index]
     const paths = new Map<string, string>()
@@ -579,9 +581,9 @@ export class DocumentTasks {
       const ext = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === image.media)!
       image.logicalPath = `images/asset-${sources.indexOf(image) + 1}${ext}`
     }
-    const bound = bindImagePaths(markdown, paths)
-    source.bytes = Buffer.from(bound.markdown)
-    return { authored_sha256: hash(source.bytes), images: bound.images }
+    const bound = bindImagePaths(markdown, paths, references)
+    if (bound.markdown !== markdown) source.bytes = Buffer.from(bound.markdown)
+    return bound.images.length ? { authored_sha256: hash(source.bytes), images: bound.images } : undefined
   }
 
   private async execute(

@@ -16,6 +16,27 @@ test('selects inline and reference-style images but leaves code and ordinary lin
   ])
 })
 
+test('recognizes literal relative Wiki image paths alongside CommonMark images', () => {
+  const wiki = '![[images/_Progress_ 100%25.PNG]]'
+  const markdown = [
+    '![Standard](figure.png)',
+    wiki,
+    '![[reference.md]] ![[reference.md|image.png]] [[plain.png]] ![[vector.svg]]',
+    '\\![[escaped.png]] AND \\\\![[even.png]]',
+    '`![[inline.png]]` [![[label.png]]](destination) [Link](<![[destination.png]]>)',
+    '<!-- ![[comment.png]] -->',
+    '```md',
+    '![[fenced.png]]',
+    '```',
+    '![[https://example.test/remote.png]] ![[/outside.png]]',
+  ].join('\n\n')
+  assert.deepEqual(imageTargets(markdown), [
+    { token: '![Standard](figure.png)', url: 'figure.png' },
+    { token: wiki, url: 'images/_Progress_%20100%2525.PNG' },
+    { token: '![[even.png]]', url: 'even.png' },
+  ])
+})
+
 test('selects an immutable conversation image and a bounded workspace image independently', async () => {
   const scope = { workspaceRoot: '/projects/current', sessionId: 'session' }
   const signal = new AbortController().signal
@@ -88,13 +109,15 @@ test('marks generated labels for localization and preserves identically named us
 
 test('keeps images in the section preview and adds only text and image descriptions to a draft', () => {
   const intro = 'Overview ![Main \\*diagram\\*](main.png)\n\n'
-  const detail = '# Details\n\n![Photo][fig]\n\n[fig]: image.png\n\n'
+  const detail = '# Details\n\n![Photo][fig] then ![[images/page 1.png]] ![image omitted]()\n\n[fig]: image.png\n\n'
   const examples = '# Examples\n\n`![Sample](fixture.png)`'
   assert.deepEqual(sections(intro + detail + examples), [
     { label: 'introduction', markdown: intro, draftMarkdown: 'Overview Main \\*diagram\\*\n\n' },
-    { title: 'Details', markdown: detail, draftMarkdown: '# Details\n\nPhoto\n\n[fig]: image.png\n\n' },
+    { title: 'Details', markdown: detail, draftMarkdown: '# Details\n\nPhoto then  image omitted\n\n[fig]: image.png\n\n' },
     { title: 'Examples', markdown: examples },
   ])
+  assert.deepEqual(imageTargets('![image omitted]()'), [])
+  assert.deepEqual(imageTargets('![Omitted][image]\n\n[image]: <>'), [])
   assert.deepEqual(sections('![](image.png)'), [{ label: 'entire', markdown: '![](image.png)', draftMarkdown: '' }])
 })
 

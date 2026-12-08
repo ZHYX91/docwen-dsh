@@ -2,10 +2,8 @@ import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignm
 import { DocWenIssue } from './issues.js'
 import path from 'node:path'
 import { fileMedia } from './media.js'
-import { fromMarkdown } from 'mdast-util-from-markdown'
-import type { Nodes } from 'mdast'
 import { object, objects, text, type Input } from './machine.js'
-import { isPortablePath, portablePath } from './documents.js'
+import { imageDescription, isPortablePath, markdownImages, portablePath } from './documents.js'
 import { isInputFilename } from './task-request.js'
 
 export type Json = Record<string, unknown>
@@ -42,9 +40,9 @@ export function assignInputs(
   if (!chosen || !fitsInputSlots(slots, chosen))
     throw new DocWenIssue('invalid_request', 'The selected files do not match the operation.')
   const names = new Set<string>()
-  const reserved = new Set(sources.flatMap(source => {
+  const reservedRoots = new Set(sources.flatMap(source => {
     const name = source.logicalPath ?? source.name
-    return isPortablePath(name) ? [name.toLowerCase()] : []
+    return isPortablePath(name) ? [name.split('/')[0].toLowerCase()] : []
   }))
   return sources.map((source, index) => {
     const slot = chosen[index]
@@ -53,12 +51,16 @@ export function assignInputs(
     const role = text(slot.role) as Input['role']
     let name = source.logicalPath ?? source.name
     if (source.logicalPath === undefined && isInputFilename(name) && !isPortablePath(name)) {
-      const extension = path.posix.extname(name)
-      const suffix = /^\.[a-z0-9]{1,12}$/iu.test(extension) ? extension : ''
+      const safe = name.replace(/[:<>|"*?]/gu, '_').replace(/[. ]+$/u, '')
+      const extension = path.posix.extname(safe)
+      let stem = safe.slice(0, safe.length - extension.length).replace(/[. ]+$/u, '') || 'source'
+      if (!isPortablePath(stem + extension)) stem = '_' + stem
       let attempt = 0
       do {
-        name = `source-${index + 1}-${++attempt}${suffix}`
-      } while (reserved.has(name.toLowerCase()) || names.has(name.toLowerCase()))
+        const suffix = attempt === 0 ? '' : '-' + (attempt + 1)
+        name = stem.slice(0, 1024 - extension.length - suffix.length) + suffix + extension
+        attempt++
+      } while (reservedRoots.has(name.toLowerCase()) || names.has(name.toLowerCase()))
     }
     name = portablePath(name)
     // Independent inputs may have identical basenames. Linked resource paths are part of authored Markdown.
@@ -153,26 +155,22 @@ export function layoutPlan(
 
 /** Canonical inline destinations are interpreted by every supported Core. Preserve visible alt text,
  * including for reference-style images; never substitute inside code or ordinary links. */
-export function bindImagePaths(markdown: string, paths: Map<string, string>) {
+export function bindImagePaths(markdown: string, paths: Map<string, string>, images = markdownImages(markdown)) {
   const bindings = new Map<string, string>()
 
   const edits: [number, number, string][] = []
-  function walk(node: Nodes) {
-    if ((node.type === 'image' || node.type === 'imageReference') && node.position) {
-      const start = node.position.start.offset,
-        end = node.position.end.offset
-      if (start !== undefined && end !== undefined) {
-        const logical = paths.get(markdown.slice(start, end))
-        if (logical) {
-          const alt = (node.alt ?? '').replace(/[\\\[\]]/gu, (value) => '\\' + value)
-          const next = `![${alt}](${logical})`
-          edits.push([start, end, next])
-          bindings.set(next, logical)
-        }
-      }
-    } else if ('children' in node) node.children.forEach(walk)
+  for (const image of images) {
+    if (image.url === '') {
+      edits.push([image.start, image.end, imageDescription(image.alt)])
+      continue
+    }
+    const logical = paths.get(image.token)
+    if (!logical) continue
+    const alt = image.alt.replace(/[\\\[\]]/gu, value => '\\' + value)
+    const next = `![${alt}](${logical})`
+    edits.push([image.start, image.end, next])
+    bindings.set(next, logical)
   }
-  walk(fromMarkdown(markdown))
   let offset = 0
   const pieces: string[] = []
   for (const [start, end, replacement] of edits) {
