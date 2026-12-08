@@ -286,6 +286,55 @@ test('a nested definition preserves both ordered-list items and is copied only w
   assert.equal(sections(intro + reused)[1].markdown, reused)
 })
 
+test('interior link and footnote definitions preserve separate ordered-list starts even when unused', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  for (const [type, definition] of [
+    ['definition', '[unused]: https://example.test/'],
+    ['footnoteDefinition', '[^unused]: This note is unreferenced.'],
+  ]) {
+    const source = '# Checklist\n\n1. Initial.\n\n' + definition + '\n\n7. Separate.'
+    const [selected] = sections(source)
+    assert.equal(selected.markdown, source)
+    assert.equal(selected.draftMarkdown, undefined)
+    const blocks = fromMarkdown(selected.markdown, opts).children
+    assert.deepEqual(blocks.map(node => node.type), ['heading', 'list', type, 'list'])
+    assert.deepEqual(blocks.filter(node => node.type === 'list').map(node => node.start), [1, 7])
+  }
+})
+
+test('a retained data-image definition is sanitized without merging adjacent lists', () => {
+  const original = '# Checklist\n\n1. Start.\n\n[asset]: data:image/png;base64,AA==\n\n7. [Show image][asset].'
+  const [selected] = sections(original)
+  assert.equal(selected.markdown, original)
+  const draft = '# Checklist\n\n1. Start.\n\n[asset]: <>\n\n7. Show image.'
+  assert.equal(selected.draftMarkdown, draft)
+  const blocks = fromMarkdown(draft).children
+  assert.deepEqual(blocks.filter(node => node.type === 'list').map(node => node.start), [1, 7])
+  assert.equal(blocks.find(node => node.type === 'definition')?.url, '')
+})
+
+test('an interior footnote keeps its location and brings along its linked definition', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const body = '# Checklist\n\n1. Claim.[^1]\n\n[^1]: [Background][context].\n\n7. Separate.\n\n'
+  const context = '[context]: https://example.test/context'
+  const [selected] = sections(body + context + '\n\n[unused]: https://example.test/unused')
+  assert.equal(selected.markdown, body + context)
+  const blocks = fromMarkdown(selected.markdown, opts).children
+  assert.deepEqual(blocks.filter(node => node.type === 'list').map(node => node.start), [1, 7])
+  assert.equal(blocks.filter(node => node.type === 'footnoteDefinition').length, 1)
+  assert.equal(blocks.find(node => node.type === 'definition')?.url, 'https://example.test/context')
+})
+
+test('a retained root definition cannot take precedence over the earlier winning definition', () => {
+  const first = '[spec]: https://example.test/first'
+  const body = '# Checklist\n\n1. Start.\n\n[spec]: https://example.test/second\n\n7. Read [the spec][spec].'
+  const selected = sections('# Previous\n\n' + first + '\n\n' + body)[1].markdown
+  assert.equal(selected, first + '\n\n' + body)
+  const blocks = fromMarkdown(selected).children
+  assert.deepEqual(blocks.filter(node => node.type === 'list').map(node => node.start), [1, 7])
+  assert.equal(blocks.find(node => node.type === 'definition')?.url, 'https://example.test/first')
+})
+
 test('a retained list definition cannot take precedence over an earlier definition in another section', () => {
   const winning = '[spec]: https://example.org/first "Original"'
   const intro = '# Intro\n\n' + winning + '\n\n'

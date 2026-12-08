@@ -271,12 +271,12 @@ function sectionBody(markdown: string): string {
 }
 
 type MarkdownEdit = Span & { value: string }
-type NestedLinkDefinition = Span & { attachedNote?: number }
-type SectionLinkDefinition = NestedLinkDefinition & {
+type LinkOccurrence = Span & { attachedNote?: number }
+type SectionLinkDefinition = LinkOccurrence & {
   markdown: string
   dataImage: boolean
-  isRoot: boolean
-  laterNested: NestedLinkDefinition[]
+  relocated: boolean
+  laterRetained: LinkOccurrence[]
 }
 
 function* spansBetween<T extends Span>(spans: T[], start: number, end: number) {
@@ -307,6 +307,18 @@ export function sections(markdown: string): DocumentSection[] {
   if (!markdown.trim()) return []
   const tree = fromMarkdown(markdown, noteSyntax)
   const topLevel = new Set(tree.children.map(node => node.position?.start.offset))
+  // Interior definition blocks can delimit lists. Only move the terminal run of definitions per section.
+  const relocated = new Set<number>()
+  let terminal: number[] = []
+  for (const node of tree.children) {
+    const offset = node.position?.start.offset
+    if ((node.type === 'definition' || node.type === 'footnoteDefinition') && offset !== undefined) terminal.push(offset)
+    else {
+      if (node.type === 'heading') for (const start of terminal) relocated.add(start)
+      terminal = []
+    }
+  }
+  for (const start of terminal) relocated.add(start)
   const media: (Span & { alt: string })[] = markdownImages(markdown, tree)
   const links = new Map<string, SectionLinkDefinition>()
   const linkUses: (Span & { id: string; image: boolean; label: string; attachedNote?: number })[] = []
@@ -329,10 +341,11 @@ export function sections(markdown: string): DocumentSection[] {
         const isRoot = topLevel.has(start)
         const span = isRoot ? definitionSpan(start, end) : { start, end }
         const dataImage = /^data:image\//iu.test(node.url)
-        if (isRoot) omittedLinks.push(omittedBlock(span))
+        const moved = relocated.has(start)
+        if (moved) omittedLinks.push(omittedBlock(span))
         else if (dataImage) {
           const label = /^\[(?:\\.|[^[\]\\])+\](?=:)/su.exec(markdown.slice(start, end))?.[0]
-          emptiedImageDefinitions.push({ ...span, value: (label ?? '[' + node.identifier + ']') + ': <>' })
+          emptiedImageDefinitions.push({ start, end, value: (label ?? '[' + node.identifier + ']') + ': <>' })
         }
         const first = links.get(node.identifier)
         if (!first) {
@@ -340,8 +353,8 @@ export function sections(markdown: string): DocumentSection[] {
           const encode = (text: string) => text.replace(/[&<>"\\\x00-\x1f]/gu, char => '&#' + char.charCodeAt(0) + ';')
           const definition = isRoot ? markdown.slice(span.start, span.end)
             : '[' + node.identifier + ']: <' + encode(node.url) + '>' + (node.title == null ? '' : ' "' + encode(node.title) + '"')
-          links.set(node.identifier, { ...span, markdown: definition, dataImage, isRoot, attachedNote, laterNested: [] })
-        } else if (!isRoot) first.laterNested.push({ ...span, attachedNote })
+          links.set(node.identifier, { ...span, markdown: definition, dataImage, relocated: moved, attachedNote, laterRetained: [] })
+        } else if (!moved) first.laterRetained.push({ ...span, attachedNote })
       }
       if (node.type === 'linkReference' || node.type === 'imageReference') {
         linkUses.push({ start, end, id: node.identifier, image: node.type === 'imageReference',
@@ -367,14 +380,15 @@ export function sections(markdown: string): DocumentSection[] {
     if (!use.image && links.get(use.id)?.dataImage) media.push({ start: use.start, end: use.end, alt: use.label })
   }
   const notes = markdownNotes(markdown, tree)
-  const definitions = new Map<string, Span>()
+  const definitions = new Map<string, Span & { relocated: boolean }>()
   const omittedNotes: MarkdownEdit[] = []
   for (const note of notes) {
     if (!note.definition || !topLevel.has(note.start)) continue
     const span = definitionSpan(note.start, note.end)
-    omittedNotes.push(omittedBlock(span))
+    const moved = relocated.has(note.start)
+    if (moved) omittedNotes.push(omittedBlock(span))
     const key = note.prefix.toLowerCase() + note.id
-    if (!definitions.has(key)) definitions.set(key, span)
+    if (!definitions.has(key)) definitions.set(key, { ...span, relocated: moved })
   }
   const references = notes.filter(note => !note.definition)
   const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
@@ -387,30 +401,33 @@ export function sections(markdown: string): DocumentSection[] {
   const fenceStart = lastBlock?.position?.start.offset
   const fence = openTopLevelFence(markdown, lastBlock)
   const content = (start: number, end: number) => {
+    const within = (span: Span) => span.start >= start && span.end <= end
+    const inBody = (definition: LinkOccurrence) => within(definition) &&
+      (definition.attachedNote === undefined || !relocated.has(definition.attachedNote))
     const selected = new Set<Span>()
     for (const { prefix, id } of spansBetween(references, start, end)) {
       const kind = prefix.toLowerCase()
       const exact = definitions.get(kind + id)
       const alias = kind === 'endnote:' ? undefined : definitions.get((kind ? '' : 'footnote:') + id)
       const definition = exact ?? alias
-      if (definition) selected.add(definition)
+      if (definition && (definition.relocated || !within(definition))) selected.add(definition)
     }
     const attachments = [...selected].sort(order)
-    const uses = [...spansBetween(linkUses, start, end)].filter(use => use.attachedNote === undefined)
+    const uses = [...spansBetween(linkUses, start, end)].filter(inBody)
     for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
       const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
-      const included = (definition: NestedLinkDefinition) => definition.attachedNote === undefined
-        ? definition.start >= start && definition.end <= end
-        : attachments.some(note => definition.start >= note.start && definition.end <= note.end)
+      const included = (definition: LinkOccurrence) => inBody(definition) ||
+        (definition.attachedNote !== undefined &&
+          attachments.some(note => definition.start >= note.start && definition.end <= note.end))
       const leading: string[] = []
       const trailing: string[] = []
       const linked = Array.from(ids, id => links.get(id)).filter(definition => definition !== undefined).sort(order)
       for (const definition of linked) {
-        const retained = !definition.isRoot && included(definition)
-        // Notes are appended after the body, so a later body definition can become the first one.
-        const shadowed = definition.laterNested.some(other => included(other) &&
-          (!retained || (definition.attachedNote !== undefined && other.attachedNote === undefined)))
+        const retained = !definition.relocated && included(definition)
+        // Appending a note or a terminal definition can let a later definition in the body take priority.
+        const shadowed = definition.laterRetained.some(other => included(other) &&
+          (!retained || (!inBody(definition) && inBody(other))))
         if (shadowed) leading.push(definition.markdown)
         else if (!retained) trailing.push(definition.markdown)
       }
