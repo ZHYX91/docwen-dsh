@@ -396,6 +396,16 @@ async function checkBrowser(host) {
     assert.match(await editor.innerText(), /second section/i)
     assert.doesNotMatch(await editor.innerText(), /historic reply/i)
     await capture(page, 'draft-added')
+    step = 'adding the text of an illustrated section to the draft'
+    const illustrated = sections.locator('option').filter({ hasText: /Release review/i }).first()
+    await sections.selectOption(await illustrated.getAttribute('value'))
+    assert.match(await preview.textContent(), /!\[/u)
+    await result.getByText(/Only the section text is added to the draft/).waitFor()
+    await result.getByRole('button', { name: 'Add section to draft' }).click()
+    await result.getByText('Added to the conversation draft.').waitFor()
+    assert.match(await editor.innerText(), /historic reply/i)
+    assert.doesNotMatch(await editor.innerText(), /!\[/u)
+    await capture(page, 'illustrated-section-draft')
     step = 'recovering a converted batch row after a lost response'
     const original = await readFile(host.docxPath)
     await page.getByLabel('Local files').setInputFiles([

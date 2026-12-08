@@ -86,6 +86,18 @@ test('marks generated labels for localization and preserves identically named us
   ])
 })
 
+test('keeps images in the section preview and adds only text and image descriptions to a draft', () => {
+  const intro = 'Overview ![Main \\*diagram\\*](main.png)\n\n'
+  const detail = '# Details\n\n![Photo][fig]\n\n[fig]: image.png\n\n'
+  const examples = '# Examples\n\n`![Sample](fixture.png)`'
+  assert.deepEqual(sections(intro + detail + examples), [
+    { label: 'introduction', markdown: intro, draftMarkdown: 'Overview Main \\*diagram\\*\n\n' },
+    { title: 'Details', markdown: detail, draftMarkdown: '# Details\n\nPhoto\n\n[fig]: image.png\n\n' },
+    { title: 'Examples', markdown: examples },
+  ])
+  assert.deepEqual(sections('![](image.png)'), [{ label: 'entire', markdown: '![](image.png)', draftMarkdown: '' }])
+})
+
 test('cancels the accepted task and waits for the process range before returning', async () => {
   const stdin = new PassThrough()
   const stdout = new PassThrough()

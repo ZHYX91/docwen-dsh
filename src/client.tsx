@@ -230,8 +230,12 @@ function DocumentSections({ binding, result, inputActions, t, index, select }: {
       <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={section === sections[index] ? index : 0} onChange={e => { select(Number(e.target.value)); setFeedback(undefined) }}>
         {sections.map((s,i) => <option key={i} value={i}>{'title' in s ? s.title : t(...sectionLabels[s.label])}</option>)}</select></label>
       <pre style={previewStyle}>{section.markdown}</pre>
-      {inputActions && <button type="button" onClick={() => setFeedback(inputActions.insertQuote(section.markdown) ? 'added' : 'failed')}>
-        {t('Add section to draft','将所选章节加入草稿')}</button>}
+      {inputActions && <>
+        {section.draftMarkdown !== undefined && <p>{t('Only the section text is added to the draft. Download all files (ZIP) for the images.', '这里只会把文字加入草稿。图片可在「下载完整结果（ZIP）」中获取。')}</p>}
+        <button type="button" disabled={section.draftMarkdown?.trim() === ''}
+          onClick={() => setFeedback(inputActions.insertQuote(section.draftMarkdown ?? section.markdown) ? 'added' : 'failed')}>
+          {t('Add section to draft','将所选章节加入草稿')}</button>
+      </>}
     </>}
     {!section && <p>{issueMessage('sections_unavailable', t)}</p>}
     {feedback && <p role="status">{feedback === 'added'

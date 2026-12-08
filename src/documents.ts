@@ -89,24 +89,50 @@ export function imageTargets(markdown: string): ImageTarget[] {
   })
 }
 
-export type DocumentSection = { markdown: string } & (
+export type DocumentSection = { markdown: string; draftMarkdown?: string } & (
   { title: string } | { label: 'entire' | 'introduction' | 'untitled' }
 )
 
 export function sections(markdown: string): DocumentSection[] {
-  const headings = fromMarkdown(markdown).children.flatMap(node => {
+  const tree = fromMarkdown(markdown)
+  const images: { start: number; end: number; alt: string }[] = []
+  const collectImages = (node: Nodes) => {
+    if (node.type === 'image' || node.type === 'imageReference') {
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      if (start !== undefined && end !== undefined) {
+        images.push({ start, end, alt: (node.alt ?? '').replace(/[\\`*_{}\[\]<>#+.!|()~-]/gu, '\\$&') })
+      }
+    }
+    if ('children' in node) node.children.forEach(collectImages)
+  }
+  collectImages(tree)
+  let nextImage = 0
+  const content = (start: number, end: number) => {
+    const section = markdown.slice(start, end)
+    if (!images[nextImage] || images[nextImage].start >= end) return { markdown: section }
+    const parts: string[] = []
+    let cursor = start
+    for (let image = images[nextImage]; image && image.start < end; image = images[++nextImage]) {
+      parts.push(markdown.slice(cursor, image.start), image.alt)
+      cursor = image.end
+    }
+    parts.push(markdown.slice(cursor, end))
+    return { markdown: section, draftMarkdown: parts.join('') }
+  }
+  const headings = tree.children.flatMap(node => {
     if (node.type !== 'heading' || node.position?.start.offset === undefined) return []
     const offset = node.position.start.offset
     const title = markdownText(node, { includeHtml: false }).trim()
     return [{ offset, title }]
   })
-  if (!headings.length) return [{ label: 'entire', markdown }]
-  const intro = markdown.slice(0, headings[0].offset)
+  if (!headings.length) return [{ label: 'entire', ...content(0, markdown.length) }]
+  const intro = content(0, headings[0].offset)
   return [
-    ...(intro.trim() ? [{ label: 'introduction' as const, markdown: intro }] : []),
+    ...(intro.markdown.trim() ? [{ label: 'introduction' as const, ...intro }] : []),
     ...headings.map((item, index) => ({
       ...(item.title ? { title: item.title } : { label: 'untitled' as const }),
-      markdown: markdown.slice(item.offset, headings[index + 1]?.offset),
+      ...content(item.offset, headings[index + 1]?.offset ?? markdown.length),
     })),
   ]
 }
