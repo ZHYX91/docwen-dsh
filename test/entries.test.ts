@@ -32,7 +32,7 @@ function mount(saved = result) {
     async delivery() { return [{ path: '/private/task/result/Report.docx' }] },
   }
   registerEntries(ctx, api)
-  return { command, tool, calls, notify }
+  return { command, tool, calls, notify, api }
 }
 
 test('slash command processes only DSH-admitted files in submission order, outside a turn', async () => {
@@ -53,6 +53,18 @@ test('slash command processes only DSH-admitted files in submission order, outsi
   assert.equal((await invoke(' results')).kind, 'error')
   assert.equal(calls.length, 1)
   assert.deepEqual(own.appended, [])
+})
+
+test('workspace misses use the same user-facing diagnostic in the command and tool', async () => {
+  const { api, command, tool } = mount()
+  const agent = { session: session('workspace') }
+  api.run = async () => {
+    throw Object.assign(new Error('no entry at /private/workspace/report.docx'), { code: 'workspace-file/not-found' })
+  }
+  const args = { action: 'process', capabilityId: 'validate.docx', sources: [{ kind: 'workspace', path: 'report.docx' }] }
+  const outcome = await command.handler({ agent, signal, attachments: [], rawInput: 'run ' + JSON.stringify(args) })
+  assert.deepEqual(outcome, { kind: 'error', text: 'The selected file or saved result could not be found.' })
+  await assert.rejects(tool.execute(args, { agent, signal, callId: 'missing' }), { code: 'file_not_found' })
 })
 
 test('model reports opaque result identity; the host presents only after authoritative success', async () => {

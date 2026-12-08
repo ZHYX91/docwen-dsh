@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { collectBundle, hash } from '../src/documents.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
 import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
-import { MAX_DOCUMENT, MAX_PREVIEW } from '../src/limits.js'
+import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
@@ -284,6 +284,41 @@ test('oversized workspace files report the preview limit before reading bytes', 
   }
 })
 
+test('Harness workspace misses return a stable 404 from previews and processing', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-missing-workspace-file-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const endpoint = 'http://test/api/docwen-dsh?sessionId=s&action='
+  let stats = 0
+  service.ports.workspaceFiles.stat = async () => {
+    stats++
+    throw Object.assign(new Error('no entry at /private/workspace/missing.md'), { code: 'workspace-file/not-found' })
+  }
+  service.ports.workspaceFiles.readBytes = async () => assert.fail('A missing file cannot be read.')
+  try {
+    const requests = [
+      new Request(endpoint + 'source-preview&kind=workspace&path=missing.md'),
+      new Request(endpoint + 'run', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+        body: JSON.stringify({ action: 'process', capabilityId: EXPORT, sources: [{ kind: 'workspace', path: 'missing.md' }] }),
+      }),
+    ]
+    for (const request of requests) {
+      const response = await dispatch(request)
+      assert.equal(response.status, 404)
+      const issue = await response.json()
+      assert.equal(issue.code, 'file_not_found')
+      assert.doesNotMatch(issue.error, /private\/workspace/)
+    }
+    assert.equal(stats, 2)
+    assert.deepEqual(plannedInputNames, [])
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('preview and run disambiguate attachment filenames within the current conversation', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-attachment-alias-'))
   const { service, plannedInputNames } = harness(root, 'ok')
@@ -440,6 +475,61 @@ test('Markdown reuses selected workspace images by path when their basenames mat
     assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png', 'images/asset-3.png']])
     const word = await service.store.read('s', result.id, result.primary, signal)
     assert.equal(word.bytes.toString(), '![A](images/asset-3.png)\n![B](images/asset-2.png)from Bfrom A')
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('automatic Markdown images count against the 64 staged input files rather than by reference', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-input-count-'))
+  const { service, launches, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const note = '/workspace/note.md'
+  const imagePath = (i: number) => 'assets/' + i + '.png'
+  const maximumImages = MAX_FILES_PER_TASK - 1
+  const loaded = [note, ...Array.from({ length: maximumImages }, (_, i) => '/workspace/' + imagePath(i))]
+  const stats: string[] = []
+  const reads: string[] = []
+  let markdown = Buffer.alloc(0)
+  const image = Buffer.from('raster')
+  const data = (file: string) => file === note ? markdown : image
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+  service.ports.workspaceFiles.stat = async (_scope, file) => {
+    stats.push(file)
+    return { absolutePath: file, version: 'fixture', bytes: data(file).byteLength }
+  }
+  service.ports.workspaceFiles.readBytes = async (_scope, file) => {
+    reads.push(file)
+    return { absolutePath: file, version: 'fixture', data: data(file), offset: 0, eof: true }
+  }
+
+  function convert(unique: number) {
+    const distinct = Array.from({ length: unique }, (_, i) => '![](' + imagePath(i) + ')')
+    const repeated = Array.from({ length: MAX_FILES_PER_TASK }, (_, i) => '![Repeat ' + i + '](' + imagePath(0) + ')')
+    markdown = Buffer.from([...distinct, ...repeated].join('\n'))
+    return dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=run', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+      body: JSON.stringify({ action: 'process', capabilityId: EXPORT, sources: [{ kind: 'workspace', path: 'note.md' }] }),
+    }))
+  }
+
+  try {
+    const atLimit = await convert(maximumImages)
+    assert.equal(atLimit.status, 200, await atLimit.text())
+    assert.deepEqual(stats.splice(0), loaded)
+    assert.deepEqual(reads.splice(0), loaded)
+    assert.deepEqual(plannedInputNames, [['note.md', ...Array.from({ length: maximumImages }, (_, i) => 'images/asset-' + (i + 2) + '.png')]])
+
+    const priorLaunches = launches()
+    const overLimit = await convert(MAX_FILES_PER_TASK)
+    assert.equal(overLimit.status, 413)
+    assert.equal((await overLimit.json()).code, 'too_many_input_files')
+    assert.deepEqual(stats, loaded)
+    assert.deepEqual(reads, loaded)
+    assert.equal(launches(), priorLaunches)
+    assert.equal(plannedInputNames.length, 1)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

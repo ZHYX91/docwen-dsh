@@ -190,7 +190,7 @@ export function completedReply(events: Json[], messageId: string): { markdown: s
 }
 
 interface ResolvedImage {
-  token: string
+  tokens: string[]
   bytes: Uint8Array
   media: string
 }
@@ -210,12 +210,20 @@ export async function replyImages(
   markdown: string, refs: Json[], store: ImageStore, files: WorkspaceFiles,
   scope: WorkspaceScope, budget: { images: number; bytes: number }, signal: AbortSignal,
 ): Promise<ResolvedImage[]> {
-  const targets = new Map(imageTargets(markdown).map(({ token, url }) => [token, url]))
-  if (targets.size > budget.images) throw new DocWenIssue('input_too_large')
+  const targets = new Map<string, Set<string>>()
+  for (const { token, url } of imageTargets(markdown)) {
+    let tokens = targets.get(url)
+    if (!tokens) {
+      if (targets.size >= budget.images) throw new DocWenIssue('too_many_input_files')
+      tokens = new Set()
+      targets.set(url, tokens)
+    }
+    tokens.add(token)
+  }
   const api = pathApi(scope.workspaceRoot)
   const images: ResolvedImage[] = []
   let remaining = budget.bytes
-  for (const [token, url] of targets) {
+  for (const [url, tokens] of targets) {
     signal.throwIfAborted()
     const limit = Math.min(MAX_DOCUMENT, remaining)
     let raw = url
@@ -257,7 +265,7 @@ export async function replyImages(
       throw new DocWenIssue('linked_image_unavailable')
     }
     remaining -= bytes.byteLength
-    images.push({ token, bytes, media })
+    images.push({ tokens: [...tokens], bytes, media })
   }
   return images
 }

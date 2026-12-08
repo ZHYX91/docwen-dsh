@@ -105,9 +105,11 @@ test('reply images use the shared input limits for metadata, aggregate bytes and
   const workspace = '![](figure.png)'
   const budget = { images: MAX_FILES_PER_TASK - 1, bytes: MAX_RESULT }
 
-  const accepted = await replyImages([native, workspace, native].join('\n'), [ref], store, files, scope,
+  const anotherLabel = '![Another caption](dsh-attachment:stored)'
+  const accepted = await replyImages([native, workspace, native, anotherLabel].join('\n'), [ref], store, files, scope,
     { ...budget, images: 2 }, signal)
   assert.deepEqual(accepted.map(image => image.bytes.byteLength), [data.byteLength, data.byteLength])
+  assert.deepEqual(accepted[0].tokens, [native, anotherLabel])
   assert.equal(attachmentReads, 1)
   assert.equal(workspaceReads, 1)
 
@@ -117,7 +119,7 @@ test('reply images use the shared input limits for metadata, aggregate bytes and
   await assert.rejects(replyImages(workspace, [], store, files, scope, budget, signal),
     { code: 'input_too_large' })
   await assert.rejects(replyImages(native, [ref], store, files, scope, { ...budget, images: 0 }, signal),
-    { code: 'input_too_large' })
+    { code: 'too_many_input_files' })
   assert.equal(attachmentReads, 1)
   assert.equal(workspaceReads, 1)
 

@@ -1,5 +1,6 @@
 import { HttpFailure, type Text } from './client-model.js'
 import type { IssueCode } from './issues.js'
+import { MAX_FILES_PER_TASK } from './limits.js'
 
 type UiIssueCode = IssueCode | 'preview_failed' | 'sections_unavailable' | 'reply_lookup_failed' | 'reply_preview_failed' | 'proofread_skipped' | 'saved_with_warnings'
 const messages: Record<UiIssueCode, [string, string]> = {
@@ -26,6 +27,8 @@ const messages: Record<UiIssueCode, [string, string]> = {
   process_exit_unconfirmed: ['DocWen is still stopping. Wait before starting another task.', 'DocWen 仍在停止，请稍等再开始新任务。'],
   result_unconfirmed: ['DocWen could not confirm whether the file was saved.', '暂时无法确认文件是否已保存。'],
   input_too_large: ['The files exceed the size limit. Choose smaller files or split the batch.', '文件超出大小限制。请选择较小的文件，或分批处理。'],
+  too_many_input_files: [`A task accepts up to ${MAX_FILES_PER_TASK} input files, including linked images. Remove some files or split the document into smaller parts.`,
+    `每项任务最多接收 ${MAX_FILES_PER_TASK} 个输入文件，包括引用的图片。请减少文件数量，或拆分文档后分批处理。`],
   result_too_large: ['The output exceeds the 96 MiB result limit. Try smaller documents or split the batch.',
     '输出超出 96 MiB 的结果上限。请选择较小的文档，或分批处理。'],
   attachment_ambiguous: ['This attachment has several filenames. Choose the exact file from the list.', '这份附件有多个文件名，请从列表中选择所需的文件名。'],

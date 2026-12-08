@@ -496,7 +496,7 @@ export class DocumentTasks {
         if (!ext) throw new DocWenIssue('linked_image_unavailable')
         imageBytes += image.bytes.byteLength
         const name = `images/image-${images.length + 1}${ext}`
-        replacements.set(image.token, name)
+        for (const token of image.tokens) replacements.set(token, name)
         images.push({ name, bytes: image.bytes, media: image.media, role: 'linked_resource' })
       }
       const bound = bindImagePaths(markdown, replacements)
@@ -522,7 +522,6 @@ export class DocumentTasks {
     const references = markdownImages(markdown)
     if (!references.length) return
     const targets = imageTargets(markdown, references)
-    if (targets.length > 64) throw new Error('The Markdown references more than 64 images.')
     const desc = descriptors[index]
     const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
     const unplacedWorkspace = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity !== undefined)
@@ -560,32 +559,19 @@ export class DocumentTasks {
         if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')
         image = selected[0]
         if (!image) {
+          let automatic: Json | undefined
           if (workspaceTarget !== undefined) {
-            image = await this.loadSource(
-              scope,
-              { kind: 'workspace', path: workspaceTarget },
-              new Map(),
-              [],
-              signal,
-              Math.min(MAX_DOCUMENT, MAX_RESULT - size),
-            )
+            automatic = { kind: 'workspace', path: workspaceTarget }
           } else if (desc.kind === 'result') {
             const group = await this.store.get(scope.sessionId, text(desc.resultId))
-            const file = group.result.files.find((f) => f.path === logical && IMAGE_MEDIA.has(f.media))
-            if (file)
-              image = await this.loadSource(
-                scope,
-                { kind: 'result', resultId: desc.resultId, artifactId: file.id },
-                new Map(),
-                [],
-                signal,
-              )
+            const file = group.result.files.find(f => f.path === logical && IMAGE_MEDIA.has(f.media))
+            if (file) automatic = { kind: 'result', resultId: desc.resultId, artifactId: file.id }
           }
-          if (!image) throw new DocWenIssue('markdown_image_missing')
-          if (!IMAGE_MEDIA.has(image.media))
-            throw new Error('The selected Markdown resource is not a supported raster image.')
-          size += image.bytes.length
-          if (size > MAX_RESULT) throw new Error('The document and linked resources are too large.')
+          if (!automatic) throw new DocWenIssue('markdown_image_missing')
+          if (sources.length >= MAX_FILES_PER_TASK) throw new DocWenIssue('too_many_input_files')
+          image = await this.loadSource(scope, automatic, new Map(), [], signal, Math.min(MAX_DOCUMENT, MAX_RESULT - size))
+          if (!IMAGE_MEDIA.has(image.media)) throw new DocWenIssue('linked_image_unavailable')
+          size += image.bytes.byteLength
           sources.push(image)
         }
         const previous = assignedPaths.get(image)
@@ -603,7 +589,12 @@ export class DocumentTasks {
       image.logicalPath = `images/asset-${sources.indexOf(image) + 1}${ext}`
     }
     const bound = bindImagePaths(markdown, paths, references)
-    if (bound.markdown !== markdown) source.bytes = Buffer.from(bound.markdown)
+    if (bound.markdown !== markdown) {
+      const rewrittenSize = Buffer.byteLength(bound.markdown)
+      if (rewrittenSize > MAX_DOCUMENT || size - source.bytes.byteLength + rewrittenSize > MAX_RESULT)
+        throw new DocWenIssue('input_too_large')
+      source.bytes = Buffer.from(bound.markdown)
+    }
     return bound.images.length ? { authored_sha256: hash(source.bytes), images: bound.images } : undefined
   }
 
