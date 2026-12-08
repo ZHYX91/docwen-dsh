@@ -258,6 +258,26 @@ test('connection classifies executable permissions and separates its deadline fr
   }
 })
 
+test('a cancellation received before task registration rejects the later run for that conversation and ID', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-early-'))
+  const { service } = harness(root, 'ok')
+  const taskId = randomUUID()
+  const caller = new AbortController().signal
+  try {
+    assert.equal(service.cancel('s', taskId.toUpperCase()), true)
+    let opened = false
+    const open = async () => { opened = true; return { intent: {} } }
+    await assert.rejects(service.submit('s', taskId, caller, open), { code: 'request_cancelled' })
+    assert.equal(opened, false)
+    await assert.rejects(service.submit('other', taskId, caller, open), { code: 'invalid_request' })
+    assert.equal(opened, true)
+    assert.equal(await service.active('s'), null)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the task deadline reports a timeout and releases the session without publishing', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-deadline-'))
   const { service } = harness(root, 'ok')
@@ -522,7 +542,8 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         service.submit('s', randomUUID(), signal, async () => input),
         /already has a running/,
       )
-      assert.equal(service.cancel('another-session', id), false)
+      assert.equal(service.cancel('another-session', id), true)
+      assert.equal((await service.active('s'))?.id, id)
       if (mode === 'ok') {
         const group = await result
         assert.equal(group.id, id)
@@ -626,7 +647,7 @@ test('handles the DSH web bridge origin and requires an explicit same-host mutat
       })
     const accepted = await dispatch(request('http://127.0.0.1:4180'))
     assert.equal(accepted.status, 200)
-    assert.deepEqual(await accepted.json(), { ok: false })
+    assert.deepEqual(await accepted.json(), { ok: true })
     assert.equal((await dispatch(request('http://localhost:4190'))).status, 403)
     assert.equal((await dispatch(request('http://127.0.0.1:4180', ''))).status, 403)
   } finally {

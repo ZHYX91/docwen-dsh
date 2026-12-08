@@ -145,7 +145,9 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
   const dialog = useRef<HTMLDialogElement>(null)
   const dialogTitle = useId()
   useEffect(() => {
-    if (open) void binding.refreshCatalog()
+    if (!open) return
+    void binding.refreshCatalog()
+    return binding.watchStatus()
   }, [binding, open])
   const checkedTask = checkedTaskId ? state.jobs.find(job => job.taskId === checkedTaskId) : undefined
   const job = checkedTask ?? state.jobs.find(job => job.intent.action === 'export' && job.intent.messageIds.includes(messageId))
@@ -283,13 +285,8 @@ function Panel({ binding, locale, inputActions }: View) {
     const ctrl = new AbortController()
     void binding.refreshCatalog()
     void binding.refreshAttachments(ctrl.signal)
-    let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      await binding.refreshActive(ctrl.signal)
-      if (!ctrl.signal.aborted) timer = setTimeout(poll, binding.snapshot().active || binding.snapshot().running ? 800 : 6000)
-    }
-    void poll()
-    return () => { ctrl.abort(); clearTimeout(timer) }
+    const stopWatching = binding.watchStatus()
+    return () => { ctrl.abort(); stopWatching() }
   }, [binding])
   const p = state.active?.progress
   const percent = typeof p === 'number' ? p : p?.total ? Math.round(100 * (p.completed ?? 0) / p.total) : undefined

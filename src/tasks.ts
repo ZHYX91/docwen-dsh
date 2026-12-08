@@ -99,8 +99,12 @@ function executableIssue(error: unknown, fallback: IssueCode) {
   return new DocWenIssue(permissionDenied(error) ? 'docwen_permission_denied' : fallback)
 }
 
+const TASK_DEADLINE_MS = 5 * 60_000
+const MAX_CANCELLED_TASKS = 256
+
 export class DocumentTasks {
   private running = new Map<string, Operation>()
+  private cancelledTasks = new Map<string, number>()
   private awaitingExit = new Set<{ session: string; id: string; error: UnconfirmedExit; work?: string }>()
   private closing = new AbortController()
   private catalogs = new Map<string, { at: number; value: MachineCatalog }>()
@@ -246,9 +250,18 @@ export class DocumentTasks {
     return task ? { id: task.id, progress: task.progress } : null
   }
   cancel(id: string, taskId: string) {
+    if (!sessionKey.test(id) || !uuid.test(taskId)) return false
     const task = this.running.get(id)
-    if (!task || task.id !== taskId) return false
-    task.control.abort(new DocWenIssue('request_cancelled'))
+    const running = task?.id.toLowerCase() === taskId.toLowerCase()
+    if (running) task.control.abort(new DocWenIssue('request_cancelled'))
+    const now = Date.now()
+    for (const [key, expires] of this.cancelledTasks) {
+      if (expires <= now) this.cancelledTasks.delete(key)
+    }
+    const key = id + ':' + taskId.toLowerCase()
+    if (!this.cancelledTasks.has(key) && this.cancelledTasks.size >= MAX_CANCELLED_TASKS) return running
+    // The cancel request may reach the host before the run request starts.
+    this.cancelledTasks.set(key, now + TASK_DEADLINE_MS)
     return true
   }
   closeSession(id: string) {
@@ -262,6 +275,7 @@ export class DocumentTasks {
   }
   async dispose() {
     this.closing.abort(new Error('The DocWen plugin was stopped.'))
+    this.cancelledTasks.clear()
     await Promise.allSettled([...this.running.values()].map((t) => t.done))
     await Promise.allSettled(this.probes.keys())
     await this.confirmExits()
@@ -306,13 +320,14 @@ export class DocumentTasks {
     if (this.awaitingExit.size) await this.confirmExits()
     caller.throwIfAborted()
     this.closing.signal.throwIfAborted()
+    if ((this.cancelledTasks.get(id + ':' + taskId.toLowerCase()) ?? 0) > Date.now()) throw new DocWenIssue('request_cancelled')
     const pending = this.pendingFor(id)
     if (pending) throw pending.error
     if (this.running.has(id)) throw new Busy('This conversation already has a running document task.')
     if (this.running.size + this.awaitingExit.size >= 4)
       throw new Busy('DocWen is busy. Try again after another task finishes.')
     const control = new AbortController()
-    const deadline = AbortSignal.timeout(5 * 60_000)
+    const deadline = AbortSignal.timeout(TASK_DEADLINE_MS)
     const signal = AbortSignal.any([
       caller,
       this.closing.signal,

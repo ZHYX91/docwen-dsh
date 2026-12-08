@@ -462,6 +462,27 @@ async function checkBrowser(host) {
     assert.ok(response.ok, 'External export failed with HTTP ' + response.status)
     const external = await response.json()
     await page.locator('[data-docwen-panel] a[download][href*="resultId=' + external.id + '"]').first().waitFor()
+    step = 'clearing a finished external task from the reply export window with the panel closed'
+    const statusRoute = url => url.pathname === '/api/docwen-dsh'
+      && url.searchParams.get('sessionId') === host.sessionId && url.searchParams.get('action') === 'status'
+    let externalActive = { id: external.id, progress: 50 }
+    const projectStatus = async route => {
+      const response = await route.fetch()
+      const value = await response.json()
+      await route.fulfill({ response, json: { ...value, active: externalActive } })
+    }
+    await page.route(statusRoute, projectStatus)
+    try {
+      const panel = page.locator('[data-docwen-panel]')
+      await panel.getByRole('button', { name: 'Cancel', exact: true }).waitFor()
+      await page.locator('[data-session-panel-toggle]:visible').click()
+      await panel.waitFor({ state: 'detached' })
+      externalActive = null
+      await action.click()
+      await dialog.getByRole('button', { name: 'Export Word', exact: true }).and(dialog.locator('button:enabled')).waitFor()
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    } finally { await page.unroute(statusRoute, projectStatus) }
+    console.log('Browser: the reply export window recovered from a stale external task with the panel closed.')
     step = 'preserving unavailable options after catalog refresh'
     optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
     console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')

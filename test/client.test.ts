@@ -316,6 +316,64 @@ test('a superseded active-task failure cannot mask a later successful status', a
   assert.equal(binding.snapshot().error, undefined)
 })
 
+test('status polling is shared by open views, stops when they close, and refreshes on reopening', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const statusSignals: AbortSignal[] = []
+  const pending = delayed<Response>()
+  let active: { id: string } | null = { id: 'external-task' }
+  const drain = () => new Promise<void>(resolve => { setImmediate(resolve) })
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'list') {
+      return Response.json({ results: active ? [] : [result('external-task')] })
+    }
+    assert.equal(query.get('action'), 'status')
+    statusSignals.push(init.signal!)
+    if (statusSignals.length === 4) return pending.promise
+    return Response.json({ active, resultRevision: active ? 'running' : 'saved' })
+  })
+  const binding = new SessionBinding('session')
+  try {
+    const closePanel = binding.watchStatus()
+    const closeExport = binding.watchStatus()
+    await drain()
+    assert.equal(statusSignals.length, 1, 'Opening two views starts just one poll')
+    assert.equal(binding.snapshot().active?.id, 'external-task')
+    closePanel()
+    closePanel()
+    t.mock.timers.tick(800)
+    await drain()
+    assert.equal(statusSignals.length, 2, 'The export window still owns the shared poll')
+    assert.equal(statusSignals[1].aborted, false)
+
+    closeExport()
+    assert.equal(statusSignals[1].aborted, true)
+    active = null
+    t.mock.timers.tick(10_000)
+    await drain()
+    assert.equal(statusSignals.length, 2)
+    assert.equal(binding.snapshot().active?.id, 'external-task', 'No view was open when the external task finished')
+
+    const closeReopenedExport = binding.watchStatus()
+    await drain()
+    assert.equal(statusSignals.length, 3, 'Reopening the export window checks status immediately')
+    assert.equal(binding.snapshot().active, null)
+    assert.deepEqual(binding.snapshot().results.map(row => row.id), ['external-task'])
+    t.mock.timers.tick(6000)
+    assert.equal(statusSignals.length, 4)
+    binding.dispose()
+    assert.equal(statusSignals[3].aborted, true, 'Disposal aborts the in-flight status request')
+    pending.resolve(Response.json({ active: { id: 'stale' }, resultRevision: 'late' }))
+    await drain()
+    closeReopenedExport()
+    binding.watchStatus()()
+    t.mock.timers.tick(10_000)
+    await drain()
+    assert.equal(statusSignals.length, 4)
+    assert.equal(binding.snapshot().active, null)
+  } finally { binding.dispose() }
+})
+
 test('a task that finishes between idle polls updates saved results by revision', async t => {
   let revision = 'before', lists = 0
   t.mock.method(globalThis, 'fetch', async (address: string) => {

@@ -89,6 +89,8 @@ export class SessionBinding {
   private olderPagesLoaded = false
   private attachmentSequence = 0
   private sequence = 0
+  private statusWatchers = 0
+  private stopStatusPoll?: () => void
   private disposed = false
   private lifecycle = new AbortController()
   private request?: AbortController
@@ -188,6 +190,32 @@ export class SessionBinding {
         this.setError('attachments')
       }
     } catch (error) { if (isCurrent()) this.setError('attachments', requestIssue(error)) }
+  }
+  watchStatus = () => {
+    if (this.disposed) return () => {}
+    if (++this.statusWatchers === 1) {
+      const control = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const poll = async () => {
+        await this.refreshActive(control.signal)
+        if (!control.signal.aborted)
+          timer = setTimeout(poll, this.state.active || this.state.running ? 800 : 6000)
+      }
+      this.stopStatusPoll = () => {
+        control.abort()
+        clearTimeout(timer)
+      }
+      void poll()
+    }
+    let watching = true
+    return () => {
+      if (!watching || this.disposed) return
+      watching = false
+      if (--this.statusWatchers === 0) {
+        this.stopStatusPoll?.()
+        this.stopStatusPoll = undefined
+      }
+    }
   }
   refreshActive = async (signal: AbortSignal) => {
     const generation = ++this.sequence
@@ -322,5 +350,13 @@ export class SessionBinding {
     return json<{ ok: boolean }>(this.url(action), { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
-  dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear(); this.state = initialState() }
+  dispose() {
+    this.disposed = true
+    this.stopStatusPoll?.()
+    this.stopStatusPoll = undefined
+    this.statusWatchers = 0
+    this.lifecycle.abort()
+    this.listeners.clear()
+    this.state = initialState()
+  }
 }
