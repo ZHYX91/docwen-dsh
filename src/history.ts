@@ -195,15 +195,20 @@ interface ResolvedImage {
   media: string
 }
 
+function decodedImagePath(url: string): string {
+  const authoredPath = url.split(/[?#]/u, 1)[0]
+  let decoded
+  try { decoded = decodeURIComponent(authoredPath.replace(/%(?![a-f\d]{2})/giu, '%25')) }
+  catch { throw new DocWenIssue('linked_image_unavailable') }
+  if (!decoded || /[\x00-\x1f]/u.test(decoded)) throw new DocWenIssue('linked_image_unavailable')
+  return decoded
+}
+
 export function relativeImagePath(url: string): string {
   // A URI scheme belongs to the authored URL. A percent-encoded colon in a filename does not.
   if (/^[a-z][a-z\d+.\-]*:/iu.test(url)) throw new DocWenIssue('linked_image_unavailable')
-  const authoredPath = url.split(/[?#]/u, 1)[0]
-  let decoded
-  try { decoded = decodeURIComponent(authoredPath.replace(/%(?![a-f\d]{2})/giu, '%25')).replaceAll('\\', '/') }
-  catch { throw new DocWenIssue('linked_image_unavailable') }
-  if (!decoded || /^(?:[a-z]:)?\//iu.test(decoded) || /[\x00-\x1f]/u.test(decoded))
-    throw new DocWenIssue('linked_image_unavailable')
+  const decoded = decodedImagePath(url).replaceAll('\\', '/')
+  if (/^(?:[a-z]:)?\//iu.test(decoded)) throw new DocWenIssue('linked_image_unavailable')
   return decoded
 }
 
@@ -235,7 +240,12 @@ export async function replyImages(
       const file = new URL(raw)
       if (file.hostname && file.hostname !== 'localhost') throw new DocWenIssue('linked_image_unavailable')
       raw = fileURLToPath(file)
-    } else if (attachmentId === undefined && !api.isAbsolute(raw)) raw = path.posix.normalize(relativeImagePath(raw))
+    } else if (attachmentId === undefined) {
+      if (api.isAbsolute(raw)) {
+        raw = decodedImagePath(raw)
+        if (!api.isAbsolute(raw)) throw new DocWenIssue('linked_image_unavailable')
+      } else raw = path.posix.normalize(relativeImagePath(raw))
+    }
     const canonical = api.isAbsolute(raw) ? api.normalize(raw) : null
     const ref = refs.find(candidate => {
       if (attachmentId !== undefined) return candidate.attachmentId === attachmentId

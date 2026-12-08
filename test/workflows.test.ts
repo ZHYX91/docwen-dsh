@@ -147,6 +147,36 @@ test('selects an immutable conversation image and a bounded workspace image inde
   await assert.rejects(replyImages('![](https://example.com/remote.png)', refs, store, files, scope, budget, signal), { code: 'linked_image_unavailable' })
 })
 
+test('decodes absolute Markdown image URLs within the reply workspace on either platform', async () => {
+  const signal = new AbortController().signal
+  const budget = { images: MAX_FILES_PER_TASK - 1, bytes: MAX_RESULT }
+  const data = Buffer.from('chart')
+  const store = { imageHostPath: () => undefined, readImage: async () => ({ data }) }
+  for (const [workspaceRoot, urlRoot, absolutePath, outside] of [
+    ['/projects/current', '/projects/current', '/projects/current/images/Q4 chart#1.png', '/projects/outside.png'],
+    ['C:\\project', 'C:/project', 'C:\\project\\images\\Q4 chart#1.png', 'C:/outside.png'],
+  ]) {
+    const scope = { workspaceRoot, sessionId: 'session' }
+    const stat = { absolutePath, version: 'one', bytes: data.length }
+    const reads: string[] = []
+    const files = {
+      scopeOf: async () => scope,
+      stat: async (_scope: typeof scope, file: string) => { reads.push(file); return stat },
+      readBytes: async () => ({ ...stat, offset: 0, eof: true, data }),
+    }
+    const imageUrl = urlRoot + '/images/Q4%20chart%231.png?cache=2#center'
+    const authored = ['![Direct](' + imageUrl + ')', '![Scoped](dsh-resource://file/session/session/' + imageUrl + ')']
+    const loaded = await replyImages(authored.join('\n'), [], store, files, scope, budget, signal)
+    assert.deepEqual(loaded.map(image => image.bytes), [data, data])
+    assert.deepEqual(reads, [absolutePath, absolutePath])
+    for (const invalid of [outside, urlRoot + '/%2e%2e/outside.png', '%2Foutside.png']) {
+      await assert.rejects(replyImages('![](' + invalid + ')', [], store, files, scope, budget, signal),
+        { code: 'linked_image_unavailable' })
+    }
+    assert.deepEqual(reads, [absolutePath, absolutePath])
+  }
+})
+
 test('reply images use the shared input limits for metadata, aggregate bytes and selected file count', async () => {
   const scope = { workspaceRoot: '/workspace', sessionId: 's' }
   const signal = new AbortController().signal
