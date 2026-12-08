@@ -109,17 +109,16 @@ async function checkBrowser(host) {
     await page.addLocatorHandler(later, () => later.click())
     const signIn = page.getByRole('dialog').filter({ has: page.getByText('Get started', { exact: true }) })
     await page.addLocatorHandler(signIn, () => signIn.getByRole('button', { name: 'Close', exact: true }).click())
-    await page.goto(host.entryUrl)
-    await openFixture(page, host.sessionId)
-    await capture(page, 'historical-reply')
-    step = 'recovering an unavailable DocWen connection'
-    const catalogRoute = '**/api/docwen-dsh?*'
-    const missingCore = async route => {
-      if (new URL(route.request().url()).searchParams.get('action') !== 'catalog') return route.fallback()
-      await route.fulfill({ status: 404, json: { error: 'synthetic private process detail', code: 'docwen_not_found' } })
-    }
+    const catalogRoute = url => url.pathname === '/api/docwen-dsh' && url.searchParams.get('action') === 'catalog'
+    const missingCore = route => route.fulfill({
+      status: 404, json: { error: 'synthetic private process detail', code: 'docwen_not_found' },
+    })
     await page.route(catalogRoute, missingCore)
     try {
+      await page.goto(host.entryUrl)
+      await openFixture(page, host.sessionId)
+      await capture(page, 'historical-reply')
+      step = 'recovering an unavailable DocWen connection'
       const toggle = page.locator('[data-session-panel-toggle]:visible')
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
       const failure = page.locator('[data-docwen-connection="failed"]')
@@ -400,7 +399,7 @@ async function checkBrowser(host) {
     })
     assert.ok(response.ok(), 'External export failed')
     const external = await response.json()
-    await page.locator('[data-docwen-results] a[download][href*="resultId=' + external.id + '"]').first().waitFor()
+    await page.locator('[data-docwen-panel] a[download][href*="resultId=' + external.id + '"]').first().waitFor()
     step = 'preserving unavailable options after catalog refresh'
     optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
     console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')
