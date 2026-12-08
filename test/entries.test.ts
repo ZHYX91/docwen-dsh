@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerEntries, type EntryApi, type EntryHost } from '../src/entries.js'
+import type { Result } from '../src/documents.js'
 import { readWorkspaceFile, type WorkspaceFiles } from '../src/history.js'
 
 const signal = new AbortController().signal
@@ -10,7 +11,7 @@ const session = (id: string) => ({
   id, appended: [] as unknown[], append(event: string, data: unknown) { this.appended.push({ event, data }) },
 })
 
-function mount(saved = result) {
+function mount(saved: Result = result) {
   type Command = Parameters<NonNullable<EntryHost['commands']>['register']>[0]
   type Tool = Parameters<NonNullable<EntryHost['tools']>['register']>[0]
   let command!: Command
@@ -74,7 +75,7 @@ test('model reports opaque result identity; the host presents only after authori
   const args = { action: 'export', messageIds: ['reply-2', 'reply-1'], options: { proofread: {} } }
   const response = await tool.execute(args, exec)
   assert.deepEqual(calls[0], [own.id, args, signal, undefined])
-  assert.doesNotMatch(JSON.stringify(response), /private\/task/u)
+  assert.doesNotMatch(JSON.stringify(response), /private\/task|downloadNotice/u)
   assert.deepEqual(own.appended, [])
   notify(exec, { isError: true })
   notify(exec, {})
@@ -86,6 +87,21 @@ test('model reports opaque result identity; the host presents only after authori
   assert.deepEqual(own.appended, [{ event: 'deliverables/presented', data: {
     turn: 8, callId: 'call-2', files: [{ path: '/private/task/result/Report.docx' }],
   } }])
+})
+
+test('model output tells users how to download Markdown and its linked image together', async () => {
+  const markdown = { ...file, id: 'note', path: 'report.md', media: 'text/markdown' }
+  const image = { ...file, id: 'image', path: 'media/figure.png', media: 'image/png' }
+  const { tool } = mount({
+    ...result, primary: markdown.id, files: [markdown, image],
+    relations: [{ type: 'resource_of', role: 'image', source_artifact_id: image.id, target_artifact_id: markdown.id }],
+  })
+  const response = await tool.execute({ action: 'process', capabilityId: 'convert.docx.to_markdown',
+    sources: [{ kind: 'workspace', path: 'report.docx' }],
+  }, { agent: { session: session('linked-markdown') }, callId: 'convert', signal })
+  assert.match(JSON.stringify(response), /"downloadNotice":"This Markdown has linked images\..*DocWen panel under Saved results, choose Open result and then Download all files \(ZIP\)/u)
+  assert.match(JSON.stringify(response), /"name":"media\/figure\.png"/u)
+  assert.doesNotMatch(JSON.stringify(response), /private\/task/u)
 })
 
 test('registered model tools preserve an exact attachment filename and reject path spellings', async () => {

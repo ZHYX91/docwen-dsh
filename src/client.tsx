@@ -3,7 +3,7 @@ import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, resultTime, savedResultTitle, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { closedResult, hasUnconfirmedJobs, SessionBinding } from './client-session.js'
+import { closedResult, hasUnconfirmedJobs, isRunConnectionIssue, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
 
@@ -153,6 +153,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
   const checkedTask = checkedTaskId ? state.jobs.find(job => job.taskId === checkedTaskId) : undefined
   const job = checkedTask ?? state.jobs.find(job => job.exportScope === 'reply:' + messageId)
   const unconfirmed = state.jobs.filter(job => job.status === 'uncertain')
+  const retryable = job?.status === 'failed' && isRunConnectionIssue(job.error) ? [...unconfirmed, job] : unconfirmed
   const canRetry = !state.running && !state.active && state.connection.status === 'ready'
   const result = job?.resultId ? state.results.find(r => r.id === job.resultId) : undefined
   const primary = result?.files.find(f => f.id === result.primary)
@@ -175,9 +176,9 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
         {state.connection.status !== 'ready' && <ConnectionNotice connection={state.connection}
           retry={() => void binding.refreshCatalog(true)} t={t}/>}
         {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
-        {unconfirmed.length > 0 && <div>
-          <p role="status">{unconfirmedTaskMessage(t)}</p>
-          <ul>{unconfirmed.map(task => <li key={task.taskId}>{task.label}{' '}
+        {retryable.length > 0 && <div>
+          {unconfirmed.length > 0 && <p role="status">{unconfirmedTaskMessage(t)}</p>}
+          <ul>{retryable.map(task => <li key={task.taskId}>{task.label}{' '}
             <button type="button" disabled={!canRetry || !task.taskId} onClick={() => {
               if (!task.taskId) return
               setCheckedTaskId(task.taskId)
@@ -290,6 +291,7 @@ function Panel({ binding, locale, inputActions }: View) {
   const [selectingSection, setSelectingSection] = useState(false)
   const isReady = state.connection.status === 'ready'
   const unconfirmed = hasUnconfirmedJobs(state.jobs)
+  const waiting = state.jobs.some(job => job.status === 'queued')
   const showWorkbench = !!state.catalog && state.connection.status !== 'failed'
   const hasDocument = state.results.some(result => result.files.some(file => file.id === result.primary && file.media === 'text/markdown'))
   useEffect(() => {
@@ -342,8 +344,8 @@ function Panel({ binding, locale, inputActions }: View) {
       : <p role="status">{t('Processing…','正在处理…')} <progress value={percent} max={100}/>{' '}
         <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button></p>)}
     {state.jobs.length > 0 && <div><ul>{state.jobs.map((job,i) => <li key={i}>{job.label} · {statusText(job,t)} {job.error && issueMessage(job.error, t)}</li>)}</ul>
-      {!unconfirmed && state.jobs.some(job => job.status === 'failed') && <button type="button" disabled={busy || !isReady}
-        onClick={() => void binding.retry()}>{t('Retry failed items','重试失败项')}</button>}</div>}
+      {!unconfirmed && (waiting || state.jobs.some(job => job.status === 'failed')) && <button type="button" disabled={busy || !isReady}
+        onClick={() => void binding.retry()}>{waiting ? t('Resume unfinished items','继续处理未完成项') : t('Retry failed items','重试失败项')}</button>}</div>}
     <h4 ref={savedResults} tabIndex={-1} data-docwen-results="">{t('Saved results','已保存的结果')}</h4>
     {selectingSection && hasDocument && <p>{t('Open a Markdown result, then choose the section to add to your draft.',
       '打开一份 Markdown 结果，选择要加入草稿的章节。')}</p>}

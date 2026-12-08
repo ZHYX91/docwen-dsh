@@ -217,6 +217,117 @@ test('a lost export and unavailable readback keep the exact attempt until it is 
   assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'failed'])
 })
 
+test('a definite run connection rejection pauses a batch and permits same-ID retry after a fresh check', async t => {
+  const cases = [
+    { status: 503, code: 'docwen_unavailable', savedOnFailure: true },
+    { status: 409, code: 'docwen_incompatible', savedOnFailure: true },
+    { status: 503, code: 'docwen_unavailable', savedOnFailure: false },
+    { status: 409, code: 'docwen_incompatible', savedOnFailure: false },
+    { status: 404, code: 'docwen_not_found', savedOnFailure: false },
+    { status: 403, code: 'docwen_permission_denied', savedOnFailure: false },
+  ]
+  for (const sample of cases) {
+    await t.test(sample.code + (sample.savedOnFailure ? ' with saved result' : ' without saved result'), async current => {
+      const posts: { taskId: string; path: string }[] = []
+      const reads: string[] = []
+      let probes = 0
+      current.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+        const query = new URL(address, 'http://test').searchParams
+        switch (query.get('action')) {
+          case 'catalog':
+            probes++
+            return Response.json({ version: 'recheck-' + probes, capabilities: [], templates: [], numberingSchemes: [], optimizations: [] })
+          case 'result': {
+            const id = query.get('resultId')!
+            reads.push(id)
+            return sample.savedOnFailure && posts.length === 1
+              ? Response.json(result(id))
+              : Response.json({}, { status: 404 })
+          }
+          case 'run': {
+            const taskId = query.get('taskId')!
+            const path = JSON.parse(String(init.body)).sources[0].path
+            posts.push({ taskId, path })
+            if (posts.length === 1) return Response.json({ code: sample.code }, { status: sample.status })
+            return Response.json(result(taskId))
+          }
+          default: throw new Error('Unexpected request')
+        }
+      })
+      const binding = new SessionBinding('session')
+      await binding.refreshCatalog()
+      const cap = capability('convert.pdf', [pdf])
+      await binding.submit(jobsFor(cap, [item('first.pdf'), item('second.pdf')], {}))
+      const firstId = posts[0].taskId
+      assert.deepEqual(reads, [firstId])
+      assert.deepEqual(posts.map(row => row.path), ['first.pdf'])
+      assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: sample.code })
+      assert.equal(binding.snapshot().catalog, undefined)
+      assert.deepEqual(binding.snapshot().jobs.map(job => job.status), [sample.savedOnFailure ? 'done' : 'failed', 'queued'])
+      assert.deepEqual(binding.snapshot().results.map(saved => saved.id), sample.savedOnFailure ? [firstId] : [])
+
+      await binding.retry()
+      await binding.submit(jobsFor(cap, [item('new.pdf')], {}))
+      assert.equal(posts.length, 1, 'No further task is dispatched before reconnecting')
+
+      await binding.refreshCatalog(true)
+      assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: 'recheck-2' })
+      await binding.retry()
+      assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'done'])
+      assert.deepEqual(posts.map(row => row.path), sample.savedOnFailure
+        ? ['first.pdf', 'second.pdf'] : ['first.pdf', 'first.pdf', 'second.pdf'])
+      if (!sample.savedOnFailure) {
+        assert.equal(posts[1].taskId, firstId)
+        assert.deepEqual(reads, [firstId, firstId])
+      }
+      assert.notEqual(posts.at(-1)!.taskId, firstId)
+    })
+  }
+})
+
+test('bare 503, an unreadable response and an unconfirmed exit keep the outcome uncertain', async t => {
+  const failures = [
+    () => Response.json({}, { status: 503 }),
+    () => new Response('temporarily unavailable', { status: 503 }),
+    () => { throw new TypeError('Network response lost') },
+    () => Response.json({ code: 'process_exit_unconfirmed' }, { status: 409 }),
+  ]
+  let dispatches = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'catalog') return Response.json({ version: 'mock' })
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    return failures[dispatches++]()
+  })
+  const binding = new SessionBinding('session')
+  await binding.refreshCatalog()
+  await binding.submit(failures.map((_, index) => exportJob(String(index))))
+  assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: 'mock' })
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), failures.map(() => 'uncertain'))
+  await binding.submit([exportJob('another')])
+  assert.equal(dispatches, failures.length)
+})
+
+test('a rejected retry cannot settle an older attempt whose outcome is unknown', async t => {
+  const attempts: string[] = []
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'catalog') return Response.json({ version: 'mock' })
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    attempts.push(query.get('taskId')!)
+    if (attempts.length === 1) throw new TypeError('The first outcome was lost')
+    return Response.json({ code: 'docwen_unavailable' }, { status: 503 })
+  })
+  const binding = new SessionBinding('session')
+  await binding.refreshCatalog()
+  await binding.submit([exportJob('reply')])
+  assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  await binding.retry()
+  assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: 'docwen_unavailable' })
+  assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  assert.deepEqual(attempts, [attempts[0], attempts[0]])
+})
+
 test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
   const replies = [
     ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],

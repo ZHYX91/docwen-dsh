@@ -1,4 +1,4 @@
-import type { Result, ResultPage } from './documents.js'
+import { markdownDownloadNotice, type Result, type ResultPage } from './documents.js'
 import { attachmentName, type AdmittedAttachment } from './history.js'
 import type { MachineCatalog } from './machine.js'
 import { MAX_FILES_PER_TASK } from './limits.js'
@@ -91,9 +91,10 @@ function summary(result: Result) {
     const message = warningMessages.get(code)
     return message ? [{ code, message }] : []
   })
+  const downloadNotice = markdownDownloadNotice(result)
   return { id: result.id, label: result.label, primary: result.primary,
     files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })),
-    warnings }
+    warnings, ...(downloadNotice ? { downloadNotice } : {}) }
 }
 
 function catalogView(catalog: MachineCatalog, capabilityId?: string): Json {
@@ -163,7 +164,7 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
         if (result) {
           const saved = summary(result)
           return { kind: 'success', text: [
-            `Saved ${saved.label} (${saved.id}). Open DocWen in the session panel.`,
+            `Saved ${saved.label} (${saved.id}). ${saved.downloadNotice ?? 'Open DocWen in the session panel.'}`,
             ...saved.warnings.map(warning => warning.message),
           ].join('\n') }
         }

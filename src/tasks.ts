@@ -8,6 +8,7 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
+  markdownDownloadNotice,
   markdownImages,
   isPortablePath,
   MAX_DOCUMENT,
@@ -291,13 +292,14 @@ export class DocumentTasks {
     // Core uses supplementary for both table peers and optional audit files.
     // Same-format peers are outputs, while the panel retains the complete bundle.
     const selected = !result.relations.length && entries.length ? entries : [primary]
+    const notice = markdownDownloadNotice(result)
     const delivered = []
     for (const file of selected) {
       if (!file) throw new Error('A saved result entry is missing.')
       await readResultFile(files, file, signal)
       delivered.push({
         path: await fileWithin(files, path.join(files, portablePath(file.path))),
-        description: result.label,
+        description: notice ? result.label + '. ' + notice : result.label,
       })
     }
     signal.throwIfAborted()

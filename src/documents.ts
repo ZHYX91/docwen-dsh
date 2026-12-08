@@ -257,6 +257,15 @@ export interface Result {
   relations?: ResultRelation[]
 }
 
+export function markdownDownloadNotice(result: Result): string | undefined {
+  if (!result.files.some(file => file.id === result.primary && file.media === MARKDOWN)) return
+  const links = result.relations?.filter(relation =>
+    relation.type === 'resource_of' && relation.role === 'image' && relation.target_artifact_id === result.primary)
+  if (links?.some(link => result.files.some(file => file.id === link.source_artifact_id && file.media.toLowerCase().startsWith('image/')))) {
+    return 'This Markdown has linked images. In the DocWen panel under Saved results, choose Open result and then Download all files (ZIP) to keep the Markdown and images together.'
+  }
+}
+
 export interface ResultPage {
   results: Result[]
   next?: string

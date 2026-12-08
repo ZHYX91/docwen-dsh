@@ -1093,6 +1093,9 @@ test('archives verified members under their original relative names, with no suc
     assert.deepEqual(Object.keys(entries), members.map(m => m.path))
     for (const m of members) assert.deepEqual(Buffer.from(entries[m.path]), m.data)
     const signal = new AbortController().signal
+    const native = await service.delivery('s', id, signal)
+    assert.deepEqual(native.map(file => path.basename(file.path)), ['note.md'])
+    assert.match(native[0].description, /Markdown has linked images.*DocWen panel under Saved results, choose Open result and then Download all files \(ZIP\)/u)
     const converted = await service.run('s', { action: 'process', capabilityId: EXPORT,
       sources: [{ kind: 'result', resultId: id, artifactId: 'note' }] }, signal)
     assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png']])
