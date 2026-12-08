@@ -306,8 +306,8 @@ test('preview and run disambiguate attachment filenames within the current conve
     new URLSearchParams({ action: 'source-preview', kind: 'attachment', sessionId, attachmentId: 'stored',
       ...(attachmentName ? { attachmentName } : {}) })))
   try {
-    assert.deepEqual((await service.attachments('s', signal)).map(({ id, name }) => [id, name]),
-      names.map(name => ['stored', name]))
+    assert.deepEqual((await service.attachments('s', signal)).map(({ id, name, bytes }) => [id, name, bytes]),
+      names.map(name => ['stored', name, bytes.length]))
     const ambiguous = await preview('s')
     assert.equal(ambiguous.status, 422)
     assert.equal((await ambiguous.json()).code, 'attachment_ambiguous')
@@ -440,6 +440,73 @@ test('Markdown reuses selected workspace images by path when their basenames mat
     assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png', 'images/asset-3.png']])
     const word = await service.store.read('s', result.id, result.primary, signal)
     assert.equal(word.bytes.toString(), '![A](images/asset-3.png)\n![B](images/asset-2.png)from Bfrom A')
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an attached Markdown file matches only selected workspace paths and uses a unique upload by basename', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-mixed-linked-images-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const left = 'left/logo.png'
+  const right = 'right/logo.png'
+  const noteBytes = Buffer.from('![L](left/logo.png)\n![R](right/logo.png)\n![Icon](assets/icon.png)')
+  const attachment = { attachmentId: 'note', name: '报告.md', bytes: noteBytes.length }
+  service.ports.sessionQuery.readSession = async () => ({ events: [{
+    type: 'user/message', surfaceOp: 'append',
+    data: { source: { kind: 'user' }, content: [{ type: 'file', attachment }] },
+  }] })
+  service.ports.attachments.readFileStream = async function* () { yield noteBytes }
+  const workspace = new Map([
+    ['/workspace/' + left, Buffer.from('LEFT')],
+    ['/workspace/' + right, Buffer.from('RIGHT')],
+  ])
+  const stats: string[] = []
+  const reads: string[] = []
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+  service.ports.workspaceFiles.stat = async (scope, file) => {
+    assert.equal(scope.workspaceRoot, '/workspace')
+    stats.push(file)
+    return { absolutePath: file, version: 'fixture', bytes: workspace.get(file)!.byteLength }
+  }
+  service.ports.workspaceFiles.readBytes = async (scope, file) => {
+    assert.equal(scope.workspaceRoot, '/workspace')
+    reads.push(file)
+    const data = workspace.get(file)!
+    return { absolutePath: file, version: 'fixture', bytes: data.byteLength, data, offset: 0, eof: true }
+  }
+  function request(selected: string[]) {
+    const form = new FormData()
+    form.set('file0', new File(['UPLOAD'], 'icon.png'), 'file0')
+    form.set('intent', JSON.stringify({ action: 'process', capabilityId: EXPORT, sources: [
+      { kind: 'attachment', attachmentId: attachment.attachmentId, attachmentName: attachment.name },
+      ...selected.map(path => ({ kind: 'workspace', path })),
+      { kind: 'upload', field: 'file0', name: 'icon.png' },
+    ] }))
+    return new Request('http://test/api/docwen-dsh/upload?sessionId=s&action=run', {
+      method: 'POST', body: form, headers: { 'x-docwen-dsh': '1' },
+    })
+  }
+  try {
+    const converted = await dispatch(request(['./' + right, left]))
+    const result = await converted.json()
+    assert.equal(converted.status, 200, JSON.stringify(result))
+    const selected = ['/workspace/' + right, '/workspace/' + left]
+    assert.deepEqual(stats.splice(0), selected)
+    assert.deepEqual(reads.splice(0), selected)
+    assert.deepEqual(plannedInputNames, [['报告.md', 'images/asset-2.png', 'images/asset-3.png', 'images/asset-4.png']])
+    const word = await service.store.read('s', result.id, result.primary, signal)
+    assert.equal(word.bytes.toString(), '![L](images/asset-3.png)\n![R](images/asset-2.png)\n![Icon](images/asset-4.png)RIGHTLEFTUPLOAD')
+
+    const missing = await dispatch(request([left]))
+    assert.equal(missing.status, 422)
+    assert.equal((await missing.json()).code, 'markdown_image_missing')
+    assert.deepEqual(stats, ['/workspace/' + left])
+    assert.deepEqual(reads, stats)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

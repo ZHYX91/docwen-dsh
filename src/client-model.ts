@@ -1,5 +1,5 @@
 import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignment.js'
-import type { InputRole } from './task-request.js'
+import { attachmentKey, type InputRole } from './task-request.js'
 import type { Result, ResultFile } from './documents.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
 
@@ -43,7 +43,7 @@ export function workbenchOptions(capability?: Capability): Options {
 }
 export interface Resource { id: string; name: string; target?: string; is_default?: boolean }
 export interface Catalog { version?: string; capabilities: Capability[]; templates: Resource[]; numberingSchemes: Resource[]; optimizations: Resource[] }
-export interface Attachment { id: string; name: string; mediaType: string }
+export interface Attachment { id: string; name: string; mediaType: string; bytes?: number }
 export type Source =
   | { kind: 'upload'; file: File }
   | { kind: 'workspace'; path: string }
@@ -61,6 +61,23 @@ export { fileMedia } from './media.js'
 export function identifier(): string {
   return crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, ch =>
     (Number(ch) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(ch) / 4)))).toString(16))
+}
+export function attachmentChoices(attachments: Attachment[], t: Text) {
+  const counts = new Map<string, number>()
+  const positions = new Map<string, number>()
+  for (const { name } of attachments) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return attachments.map(attachment => {
+    const { id, name, bytes } = attachment
+    let label = name
+    if ((counts.get(name) ?? 0) > 1) {
+      const position = (positions.get(name) ?? 0) + 1
+      positions.set(name, position)
+      const enSize = bytes === undefined ? '' : ', ' + bytes + ' B'
+      const zhSize = bytes === undefined ? '' : '，' + bytes + ' 字节'
+      label += t(' (#' + position + enSize + ')', '（第 ' + position + ' 个' + zhSize + '）')
+    }
+    return { ...attachment, value: attachmentKey(id, name), label }
+  })
 }
 export function resultItem(result: Result, file: ResultFile): Item {
   return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, source: { kind: 'result', resultId: result.id, artifactId: file.id } }

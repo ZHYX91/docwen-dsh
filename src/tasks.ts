@@ -216,9 +216,11 @@ export class DocumentTasks {
     await this.scope(id, signal)
     return visibleAttachments(await this.events(id)).map((item) => {
       const name = attachmentName(item.attachment)
+      const bytes = item.attachment.bytes
       return {
         id: item.attachment.attachmentId,
         name,
+        bytes: typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined,
         mediaType: fileMedia(
           name,
           typeof item.attachment.mediaType === 'string'
@@ -518,6 +520,13 @@ export class DocumentTasks {
     const targets = imageTargets(markdown, references)
     if (targets.length > 64) throw new Error('The Markdown references more than 64 images.')
     const desc = descriptors[index]
+    const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
+    const unplacedWorkspace = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity !== undefined)
+    const unplacedOther = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity === undefined)
+    const basenameOnly = unplacedOther.filter(s => {
+      const kind = descriptors[sources.indexOf(s)].kind
+      return kind === 'upload' || kind === 'attachment'
+    })
     const paths = new Map<string, string>()
     const resources = new Map<string, Source>()
     const assignedPaths = new Map<Source, string>()
@@ -532,17 +541,17 @@ export class DocumentTasks {
       if (!isRelativeWorkspacePath(workspaceTarget ?? logical)) throw new DocWenIssue('linked_image_unavailable')
       let image = resources.get(logical)
       if (!image) {
-        const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
-        const selected = images.filter(s => (s.logicalPath ?? (workspaceTarget === undefined ? s.name : undefined)) === logical)
-        if (!selected.length && workspaceTarget !== undefined) {
-          const identity = workspaceIdentity(scope, workspaceTarget)
-          selected.push(...images.filter(s => s.logicalPath === undefined && s.workspaceIdentity === identity))
+        const selected = images.filter(s => s.logicalPath === logical)
+        if (!selected.length && unplacedWorkspace.length) {
+          const identity = workspaceIdentity(scope, workspaceTarget ?? logical)
+          selected.push(...unplacedWorkspace.filter(s => s.workspaceIdentity === identity))
+        }
+        if (!selected.length && workspaceTarget === undefined) {
+          selected.push(...unplacedOther.filter(s => s.name === logical))
         }
         if (!selected.length && (desc.kind === 'upload' || desc.kind === 'attachment')) {
           const basename = path.posix.basename(relative)
-          selected.push(
-            ...images.filter(s => (s.logicalPath ?? s.name) === basename),
-          )
+          selected.push(...basenameOnly.filter(s => s.name === basename))
         }
         if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')
         image = selected[0]

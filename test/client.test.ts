@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
+import { attachmentChoices, compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
 
@@ -27,6 +27,23 @@ test('selection honours availability, source roles, and required non-source slot
   assert.ok(compatible({...cap, availability:'limited'},[item('yes.pdf')]))
   assert.ok(!compatible(capability('resolved',[pdf,{ ...pdf, role:'resolved',min_items:1 }]),[item('yes.pdf')]))
 })
+test('attachment choices label same filenames by conversation order and size', () => {
+  const attachments = [
+    { id: 'a', name: 'logo.png', mediaType: 'image/png', bytes: 72 },
+    { id: 'b', name: 'note.md', mediaType: 'text/markdown', bytes: 44 },
+    { id: 'c', name: 'logo.png', mediaType: 'image/png', bytes: 72 },
+    { id: 'd', name: 'logo.png', mediaType: 'image/png' },
+  ]
+  const choices = attachmentChoices(attachments, (english) => english)
+  assert.deepEqual(choices.map(({ label, bytes, value }) => [label, bytes, value]), [
+    ['logo.png (#1, 72 B)', 72, '["a","logo.png"]'],
+    ['note.md', 44, '["b","note.md"]'],
+    ['logo.png (#2, 72 B)', 72, '["c","logo.png"]'],
+    ['logo.png (#3)', undefined, '["d","logo.png"]'],
+  ])
+  assert.deepEqual(choices.map(a => a.name), attachments.map(a => a.name))
+})
+
 test('a multi-file job observes the server file-count limit but permits independent batch jobs', () => {
   const sources = Array.from({ length: 65 }, (_, index) => item(`${index}.pdf`))
   const merged = capability('merge.pdf.documents', [{ role: 'source', min_items: 2, media_types: pdf.media_types }])

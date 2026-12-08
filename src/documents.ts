@@ -159,16 +159,37 @@ export function sections(markdown: string): DocumentSection[] {
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
   const tree = fromMarkdown(markdown)
-  const images = markdownImages(markdown, tree)
-  let nextImage = 0
+  const draftEdits: (Span & { alt: string })[] = markdownImages(markdown, tree)
+  function removeInlineMedia(node: Nodes) {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start !== undefined && end !== undefined) {
+      if (node.type === 'definition' && /^data:image\//iu.test(node.url)) {
+        draftEdits.push({ start, end, alt: '' })
+      }
+      if (node.type === 'html') {
+        for (const match of markdown.slice(start, end).matchAll(/<!--[\s\S]*?-->|<img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu)) {
+          const [tag] = match
+          if (tag.startsWith('<!--')) continue
+          const label = /\s+alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu.exec(tag)
+          const alt = label?.[1] ?? label?.[2] ?? label?.[3] ?? ''
+          draftEdits.push({ start: start + match.index, end: start + match.index + tag.length, alt })
+        }
+      }
+    }
+    if ('children' in node) node.children.forEach(removeInlineMedia)
+  }
+  removeInlineMedia(tree)
+  draftEdits.sort((left, right) => left.start - right.start)
+  let nextEdit = 0
   const content = (start: number, end: number) => {
     const section = markdown.slice(start, end)
-    if (!images[nextImage] || images[nextImage].start >= end) return { markdown: section }
+    if (!draftEdits[nextEdit] || draftEdits[nextEdit].start >= end) return { markdown: section }
     const parts: string[] = []
     let cursor = start
-    for (let image = images[nextImage]; image && image.start < end; image = images[++nextImage]) {
-      parts.push(markdown.slice(cursor, image.start), imageDescription(image.alt))
-      cursor = image.end
+    for (let edit = draftEdits[nextEdit]; edit && edit.start < end; edit = draftEdits[++nextEdit]) {
+      parts.push(markdown.slice(cursor, edit.start), imageDescription(edit.alt))
+      cursor = edit.end
     }
     parts.push(markdown.slice(cursor, end))
     return { markdown: section, draftMarkdown: parts.join('') }

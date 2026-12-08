@@ -22,6 +22,13 @@ test('omits an inline Wiki image from quoted text without changing the source', 
   assert.deepEqual(imageTargets(markdown), [{ token: '![[data:image/png;base64,AQID]]', url: 'data:image/png;base64,AQID' }])
 })
 
+test('draft quotes remove HTML images and inline image definitions', () => {
+  const markdown = '# Heading\n\n![Logo][local] and <img src="cover.png" alt="Cover">\n\n' +
+    '`<img src="sample.png">`\n\n[local]: data:image/png;base64,AA==\n\n[link]: https://example.org'
+  assert.deepEqual(sections(markdown), [{ title: 'Heading', markdown,
+    draftMarkdown: '# Heading\n\nLogo and Cover\n\n`<img src="sample.png">`\n\n\n\n[link]: https://example.org' }])
+})
+
 test('recognizes literal relative Wiki image paths alongside CommonMark images', () => {
   const wiki = '![[images/_Progress_ 100%25.PNG]]'
   const markdown = [

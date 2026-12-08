@@ -2,11 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { api, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, jobsFor, LAYOUT_MERGE, resultItem, shifted, sourceSlot, workbenchOptions,
+import { api, attachmentChoices, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, jobsFor, LAYOUT_MERGE, resultItem, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
 import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
-import { attachmentKey } from './task-request.js'
 
 const raster = new Set(['image/png', 'image/gif', 'image/jpeg', 'image/webp', 'image/bmp'])
 const plain = new Set(['text/markdown', 'text/plain'])
@@ -86,9 +85,11 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
         : incompatible ? { selected: '', options: {}, optionDrafts: {} } : {}),
       ...(!next.some(item => item.key === preview) ? { preview: '' } : {}) })
   }
+  const attachmentOptions = attachmentChoices(attachments, t)
   const attached = (id: string) => {
-    const value = attachments.find(a => attachmentKey(a.id, a.name) === id)
-    if (value) changeItems([...items, { key: identifier(), label: value.name, media: fileMedia(value.name, value.mediaType),
+    const value = attachmentOptions.find(a => a.value === id)
+    if (value) changeItems([...items, { key: identifier(), label: value.label, bytes: value.bytes,
+      media: fileMedia(value.name, value.mediaType),
       source: { kind: 'attachment', attachmentId: value.id, attachmentName: value.name } }])
   }
   const saved = (id: string) => {
@@ -122,10 +123,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
     <p><label>{t('Session attachment', '会话附件')} <select aria-label={t('Session attachment', '会话附件')}
       disabled={!attachments.length} value="" onChange={e => attached(e.target.value)}>
       <option value="">{attachments.length ? t('Choose an attachment…', '选择附件…') : t('No attachments yet', '暂无会话附件')}</option>
-      {attachments.map(a => {
-        const key = attachmentKey(a.id, a.name)
-        return <option key={key} value={key}>{a.name}</option>
-      })}</select></label>{' '}
+      {attachmentOptions.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}</select></label>{' '}
       <button type="button" onClick={() => void binding.refreshAttachments()}>{t('Refresh attachments', '刷新附件')}</button></p>
     {results.length > 0 && <p><label>{t('Saved file', '已有结果文件')} <select aria-label={t('Saved file', '已有结果文件')} value="" onChange={e => saved(e.target.value)}>
       <option value="">{t('Choose a result…', '选择结果…')}</option>

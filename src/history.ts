@@ -46,8 +46,13 @@ function workspaceKey(scope: WorkspaceScope, locator: string): string {
   return pathApi(scope.workspaceRoot) === path.win32 ? locator.toLowerCase() : locator
 }
 
-export function workspaceIdentity(scope: WorkspaceScope, requested: string): string {
-  return workspaceKey(scope, workspacePath(scope, requested, false))
+export function workspaceIdentity(scope: WorkspaceScope, requested: string): string | undefined {
+  try {
+    return workspaceKey(scope, workspacePath(scope, requested, false))
+  } catch (error) {
+    if (error instanceof DocWenIssue && error.code === 'invalid_request') return
+    throw error
+  }
 }
 
 /** workspaceFiles also serves outside-workspace files. Limit both the request and its
