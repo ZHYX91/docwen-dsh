@@ -388,6 +388,31 @@ async function verifyHost({
     await writeFile(fixtureImage, oldImage)
   }
   console.log('Saved Word bytes survive changes and deletion; re-export checks the current workspace image.')
+
+  const combinedSessionId = 'combined-' + randomUUID()
+  await rpc('session/create', { request: { sessionId: combinedSessionId, cwd: workspace } })
+  const { messageIds } = await (await checked(await request('/api/docwen-smoke-seed?' +
+    new URLSearchParams({ combinedSessionId }), { method: 'POST' }))).json()
+  const combined = await (await checked(await request(uri('run', { sessionId: combinedSessionId }), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'export', messageIds,
+      options: { template_name: template.id, markdown_extensions: { input: { typed_endnotes: true } } },
+    }),
+  }))).json()
+  const combinedBytes = await (await checked(await request(uri('file', {
+    sessionId: combinedSessionId, resultId: combined.id,
+  })))).arrayBuffer()
+  const combinedWord = unzipSync(new Uint8Array(combinedBytes))
+  const combinedDocument = strFromU8(combinedWord['word/document.xml'])
+  assert.match(combinedDocument, /First combined reply[\s\S]*Second combined reply/u)
+  const combinedLinks = strFromU8(combinedWord['word/_rels/document.xml.rels'])
+  assert.match(combinedLinks, /example\.invalid\/docwen-first/u)
+  assert.match(combinedLinks, /example\.invalid\/docwen-second/u)
+  const combinedNotes = strFromU8(combinedWord['word/footnotes.xml'])
+  assert.match(combinedNotes, /First reply note\./u)
+  assert.match(combinedNotes, /Second reply note\./u)
+  console.log('Combined Word kept each reply’s own links and footnotes, and ended the first code block before the next reply.')
   const missingImageForm = new FormData()
   missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')
   missingImageForm.set('intent', JSON.stringify({

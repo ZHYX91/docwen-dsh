@@ -3,6 +3,8 @@ import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
+import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { toString as markdownText } from 'mdast-util-to-string'
 import type { Nodes } from 'mdast'
 import { DocWenIssue } from './issues.js'
@@ -137,6 +139,100 @@ export function imageTargets(markdown: string, images = markdownImages(markdown)
 
 export function imageDescription(alt: string): string {
   return alt.replace(/[\\\x60*_{}\[\]<>#+.!|()~&=-]/gu, '\\$&')
+}
+
+/** Preserve visible labels and definition destinations while giving each reply its own reference IDs. */
+export function isolateReplyMarkdown(parts: string[]): string[] {
+  if (parts.length < 2) return parts
+  const occupied = new Set<string>()
+  for (const part of parts) {
+    for (const match of part.matchAll(/docwen-ref-(\d+)-/giu)) occupied.add(match[1])
+  }
+  let namespace = 1
+  while (occupied.has(String(namespace))) namespace++
+
+  const syntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  return parts.map((markdown, index) => {
+    const tree = fromMarkdown(markdown, syntax)
+    const aliases = new Map<string, string>()
+    const edits: (Span & { value: string })[] = []
+    const definitions = new Set<string>()
+    const notes: (Span & { key: string; prefix: string })[] = []
+    function aliasFor(key: string) {
+      let alias = aliases.get(key)
+      if (!alias) {
+        alias = `docwen-ref-${namespace}-${index + 1}-${aliases.size + 1}`
+        aliases.set(key, alias)
+      }
+      return alias
+    }
+    function noteAt(label: string, start: number, end: number, definition: boolean) {
+      const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
+      const id = label.slice(prefix.length).normalize('NFC').toLowerCase()
+      if (!id) return
+      const key = 'note:' + id
+      if (definition) definitions.add(key)
+      notes.push({ start, end, key, prefix })
+    }
+    function visit(node: Nodes, insideNote = false) {
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      if (start !== undefined && end !== undefined) {
+        const reference = node.type === 'linkReference' || node.type === 'imageReference'
+        if (reference || node.type === 'definition') {
+          const value = `[${aliasFor('link:' + node.identifier)}]`
+          if (reference && node.referenceType === 'shortcut') {
+            edits.push({ start: end, end, value })
+          } else {
+            const token = markdown.slice(start, end)
+            const label = reference ? /\[(?:\\.|[^[\]\\])*\]$/su.exec(token) : /^\[(?:\\.|[^[\]\\])+\]/su.exec(token)
+            if (label) edits.push({ start: start + label.index, end: start + label.index + label[0].length, value })
+          }
+        } else if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && !insideNote)) {
+          const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
+          if (label) noteAt(label[1], start, start + label[0].length, node.type === 'footnoteDefinition')
+        } else if (node.type === 'text' && !insideNote) {
+          // GFM leaves references with an equivalent Core spelling as text.
+          for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
+            const at = start + label.index
+            let before = at
+            while (before > start && markdown[before - 1] === '\\') before--
+            if ((at - before) % 2 === 0) noteAt(label[1], at, at + label[0].length, false)
+          }
+        }
+      }
+      if ('children' in node) node.children.forEach(child => visit(child, insideNote || node.type === 'footnoteDefinition'))
+    }
+    visit(tree)
+    // Retain prefixes for Core's typed and untyped modes while keeping equivalent IDs in the same reply.
+    for (const { key, prefix, start, end } of notes) {
+      if (definitions.has(key)) edits.push({ start, end, value: `[^${prefix}${aliasFor(key)}]` })
+    }
+
+    // An EOF-terminated top-level code fence is valid alone but needs a closer before another reply.
+    const last = tree.children.at(-1)
+    if (index < parts.length - 1 && last?.type === 'code') {
+      const code = markdown.slice(last.position?.start.offset, last.position?.end.offset)
+      const opening = /^(?:\x60{3,}|~{3,})/u.exec(code)?.[0]
+      if (opening) {
+        const finalBreak = Math.max(code.lastIndexOf('\n'), code.lastIndexOf('\r'))
+        const closing = finalBreak >= 0 ? /^ {0,3}(\x60{3,}|~{3,})[ \t]*$/u.exec(code.slice(finalBreak + 1))?.[1] : undefined
+        if (!closing || closing[0] !== opening[0] || closing.length < opening.length) {
+          const newline = /[\r\n]$/u.test(markdown) ? '' : '\n'
+          edits.push({ start: markdown.length, end: markdown.length, value: newline + opening })
+        }
+      }
+    }
+
+    let cursor = 0
+    const pieces: string[] = []
+    for (const { start, end, value } of edits.sort((a, b) => a.start - b.start)) {
+      pieces.push(markdown.slice(cursor, start), value)
+      cursor = end
+    }
+    pieces.push(markdown.slice(cursor))
+    return pieces.join('')
+  })
 }
 
 export type DocumentSection = { markdown: string; draftMarkdown?: string } & (

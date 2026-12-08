@@ -6,6 +6,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
+import type { Nodes } from 'mdast'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import { toString as markdownText } from 'mdast-util-to-string'
+import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
+import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { collectBundle, hash } from '../src/documents.js'
 import { SessionBinding } from '../src/client-session.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
@@ -76,6 +81,7 @@ test('binds referenced images without rewriting code, ordinary links or visible 
 function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit') {
   const planned: string[] = []
   const plannedInputNames: string[][] = []
+  const plannedOptions: Record<string, unknown>[] = []
   let cancel = () => {}
   let exitConfirmed = mode !== 'awaiting-exit'
   let launches = 0
@@ -91,6 +97,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
     )
     let task: {
       capability_id: string
+      options: Record<string, unknown>
       inputs: { locator: { path: string }; logical_path: string }[]
       output: { staging_root: { path: string } }
     }
@@ -116,6 +123,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           task = r.params
           planned.push(task.capability_id)
           plannedInputNames.push(task.inputs.map(input => input.logical_path))
+          plannedOptions.push(task.options)
           return reply({ plan_id: 'p', capability_id: task.capability_id })
         case 'task/cancel':
           return reply({})
@@ -212,7 +220,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
   }
   const service = new DocumentTasks(ports, new ResultStore(root), 'docwen')
   cancel = () => service.closeSession('s')
-  return { service, planned, plannedInputNames, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
+  return { service, planned, plannedInputNames, plannedOptions, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
 }
 
 test('connection classifies executable permissions and separates its deadline from caller cancellation', async t => {
@@ -968,6 +976,97 @@ test('a completed reply beyond the preview limit can export alone or in a combin
       // The test subprocess copies its staging input into the synthetic output.
       assert.equal(hash(Buffer.from(await download.arrayBuffer())), hash(Buffer.from(expected)))
     }
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('combined export keeps references, notes and an EOF fence local to their reply', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-combined-markdown-'))
+  const { service, plannedInputNames, plannedOptions } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const first = [
+    '# First', '',
+    '[**First link**][ref], [ref][], [ref], [Escaped][bracket\\[] and [docwen-ref-1-1-1].', '',
+    'Plain[^1], typed[^footnote:2], end[^endnote:1]. Literal `[^1]` and \\[^1].', '',
+    '![Shared image][photo]', '',
+    '[ref]: <https://one.test/path?v=1> "Title one"',
+    '[bracket\\[]: https://one.test/escaped "Escaped title"',
+    '[photo]: photo.png',
+    '[^footnote:1]: First plain note.',
+    '[^2]: First typed note.',
+    '[^endnote:1]: First endnote.', '',
+    '~~~~js', 'Code example [ref] and [^1]', '~~~',
+  ].join('\n')
+  const second = [
+    '# Second', '',
+    '[**Second link**][ref]. Plain[^footnote:1], typed[^2], end[^endnote:1].', '',
+    '[ref]: <https://two.test/path?v=2> "Title two"',
+    '[^1]: Second plain note.',
+    '[^footnote:2]: Second typed note.',
+    '[^endnote:1]: Second endnote.',
+  ].join('\n')
+  service.ports.sessionQuery.readSession = async () => ({ events: [
+    { type: 'turn/start' },
+    ...[first, second].map((text, i) => ({ type: 'assistant/message', surfaceOp: 'append',
+      data: { message: { id: 'reply-' + i, content: [{ type: 'text', text }] } } })),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  const image = Buffer.from('fixture image bytes')
+  const photo = { absolutePath: '/workspace/photo.png', version: 'v', bytes: image.byteLength }
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+  service.ports.workspaceFiles.stat = async (_scope, path) => { assert.equal(path, photo.absolutePath); return photo }
+  service.ports.workspaceFiles.readBytes = async () => ({ ...photo, offset: 0, eof: true, data: image })
+  try {
+    const response = await dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=run', {
+      method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'export', messageIds: ['reply-0', 'reply-1'] }),
+    }))
+    const result = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(result))
+    assert.deepEqual(plannedInputNames, [['Conversation.md', 'images/image-1.png']])
+    const { bytes } = await service.store.read('s', result.id, result.primary, signal)
+    assert.deepEqual(bytes.subarray(-image.byteLength), image)
+    const source = bytes.subarray(0, -image.byteLength).toString()
+    assert.deepEqual(plannedOptions[0].markdown_resource_bindings, {
+      authored_sha256: hash(source), images: [{ authored_token: '![Shared image](images/image-1.png)', logical_path: 'images/image-1.png' }],
+    })
+    assert.match(source, /\[\*\*First link\*\*\]\[docwen-ref-2-/u)
+    assert.match(source, /\[docwen-ref-1-1-1\]\./u)
+    assert.ok(source.includes('Literal `[^1]` and \\[^1].'))
+    assert.ok(source.includes('Code example [ref] and [^1]\n~~~\n~~~~\n\n---\n\n# Second'))
+
+    assert.match(source, /Plain\[\^docwen-ref-2-1-\d+\], typed\[\^footnote:docwen-ref-2-1-\d+\], end\[\^endnote:docwen-ref-2-1-\d+\]/u)
+    assert.match(source, /Plain\[\^footnote:docwen-ref-2-2-\d+\], typed\[\^docwen-ref-2-2-\d+\], end\[\^endnote:docwen-ref-2-2-\d+\]/u)
+    const asTypedNotes = source.replace(/\[\^footnote:/giu, '[^')
+    const tree = fromMarkdown(asTypedNotes, { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] })
+    const definitions = new Map<string, [string, string | null | undefined]>()
+    const notes = new Map<string, string>()
+    const links: string[] = []
+    const noteRefs: string[] = []
+    function walk(node: Nodes) {
+      if (node.type === 'definition') definitions.set(node.identifier, [node.url, node.title])
+      if (node.type === 'linkReference') links.push(node.identifier)
+      if (node.type === 'footnoteDefinition') notes.set(node.identifier, markdownText(node))
+      if (node.type === 'footnoteReference') noteRefs.push(node.identifier)
+      if ('children' in node) node.children.forEach(walk)
+    }
+    walk(tree)
+    assert.deepEqual(tree.children.filter(node => node.type === 'heading').map(node => markdownText(node)), ['First', 'Second'])
+    assert.deepEqual(links.map(id => definitions.get(id)), [
+      ...Array.from({ length: 3 }, () => ['https://one.test/path?v=1', 'Title one']),
+      ['https://one.test/escaped', 'Escaped title'],
+      ['https://two.test/path?v=2', 'Title two'],
+    ])
+    assert.deepEqual(noteRefs.map(id => notes.get(id)), [
+      'First plain note.', 'First typed note.', 'First endnote.',
+      'Second plain note.', 'Second typed note.', 'Second endnote.',
+    ])
+    assert.equal(new Set(noteRefs).size, 6)
+    assert.ok(noteRefs[2].startsWith('endnote:') && noteRefs[5].startsWith('endnote:'))
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

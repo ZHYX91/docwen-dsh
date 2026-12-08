@@ -10,6 +10,7 @@ import {
   imageTargets,
   markdownImages,
   isPortablePath,
+  isolateReplyMarkdown,
   MAX_DOCUMENT,
   MAX_RESULT,
   portablePath,
@@ -511,7 +512,10 @@ export class DocumentTasks {
       parts.push(bound.markdown)
       bindings.push(...bound.images)
     }
-    const bytes = Buffer.from(parts.join(separator))
+    const combined = isolateReplyMarkdown(parts).join(separator)
+    const combinedBytes = Buffer.byteLength(combined)
+    if (combinedBytes > MAX_DOCUMENT || combinedBytes + imageBytes > MAX_RESULT) throw new DocWenIssue('input_too_large')
+    const bytes = Buffer.from(combined)
     return {
       sources: [{ name: 'Conversation.md', bytes, media: MARKDOWN, role: 'source' }, ...images],
       bindings: bindings.length ? { authored_sha256: hash(bytes), images: bindings } : undefined,

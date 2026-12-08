@@ -10,11 +10,32 @@ export const inject = ['sessions', 'attachments', 'connection', 'agents', 'tools
 const redPng =
   'iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAEklEQVR4nGP8z4AOmDBEqCoEAHOtAQvMuQmAAAAAAElFTkSuQmCC'
 
+function appendReply(session, turn, markdown, userContent) {
+  const messageId = randomUUID()
+  session.append('turn/start', { turn })
+  session.append('user/message', {
+    id: randomUUID(), role: 'user', source: { kind: 'user' }, content: userContent,
+  }, { surfaceOp: 'append' })
+  session.append('step/start', { turn, step: 1 })
+  session.append('assistant/message', {
+    turn, step: 1,
+    stream: [{ type: 'text-chunks', time0: Date.now(), index: 0, dt: [], texts: [markdown] }],
+    message: {
+      id: messageId, role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' },
+      content: [{ type: 'text', text: markdown }],
+    },
+  }, { surfaceOp: 'append' })
+  session.append('step/end', { turn, step: 1 })
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  return messageId
+}
+
 export function apply(ctx) {
   const sessionId = process.env.DOCWEN_SMOKE_SESSION
   if (!sessionId) return
   let seeded = false
   let draftSeeded = false
+  let combinedSeeded = false
   let replyId
   // Exercise the installed tool executor at an open turn without a provider account.
   const stopToolProbe = ctx.connection.fetch.register({
@@ -75,7 +96,30 @@ export function apply(ctx) {
     methods: ['POST'],
     requestBody: 'buffered',
     async fetch(request) {
-      const draftSessionId = new URL(request.url, 'http://localhost').searchParams.get('draftSessionId')
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const combinedSessionId = params.get('combinedSessionId')
+      if (combinedSessionId !== null) {
+        const combined = ctx.sessions.get(combinedSessionId)
+        if (!seeded || combinedSeeded || !combined || combinedSessionId === sessionId)
+          return new Response(null, { status: 409 })
+        combinedSeeded = true
+        const first = [
+          '# First combined reply', '', '[First link][source] and a footnote.[^footnote:1]', '',
+          '[source]: https://example.invalid/docwen-first', '', '[^1]: First reply note.', '',
+          '~~~text', 'A code example with an implicit end.',
+        ].join('\n')
+        const second = [
+          '# Second combined reply', '', '[Second link][source] and a footnote.[^1]', '',
+          '[source]: https://example.invalid/docwen-second', '', '[^1]: Second reply note.',
+        ].join('\n')
+        return Response.json({
+          messageIds: [
+            appendReply(combined, 1, first, [{ type: 'text', text: 'Provide the first reply.' }]),
+            appendReply(combined, 2, second, [{ type: 'text', text: 'Provide the next reply.' }]),
+          ],
+        })
+      }
+      const draftSessionId = params.get('draftSessionId')
       if (draftSessionId !== null) {
         const draft = ctx.sessions.get(draftSessionId)
         if (!seeded || draftSeeded || !draft || draftSessionId === sessionId)
@@ -107,8 +151,6 @@ export function apply(ctx) {
       const ambiguousNote = await ctx.attachments.saveFile({
         name: 'ambiguous-note.md', data: Buffer.from('# Ambiguous note\n\n![First](a/session.png)\n\n![Second](b/session.png)'),
       })
-      const messageId = randomUUID()
-      replyId = messageId
       const markdown = [
         '# Release review',
         '',
@@ -124,43 +166,14 @@ export function apply(ctx) {
         '',
         'The second section.',
       ].join('\n')
-      session.append('turn/start', { turn: 1 })
-      session.append(
-        'user/message',
-        {
-          id: randomUUID(),
-          role: 'user',
-          source: { kind: 'user' },
-          content: [
-            { type: 'text', text: 'Review these images.' },
-            { type: 'image', attachment },
-            { type: 'image', attachment: cover },
-            { type: 'file', attachment: linkedNote },
-            { type: 'file', attachment: ambiguousNote },
-          ],
-        },
-        { surfaceOp: 'append' },
-      )
-      session.append('step/start', { turn: 1, step: 1 })
-      const stream = [{ type: 'text-chunks', time0: Date.now(), index: 0, dt: [], texts: [markdown] }]
-      session.append(
-        'assistant/message',
-        {
-          turn: 1,
-          step: 1,
-          stream,
-          message: {
-            id: messageId,
-            role: 'assistant',
-            source: { kind: 'model', provider: 'fixture', model: 'fixture' },
-            content: [{ type: 'text', text: markdown }],
-          },
-        },
-        { surfaceOp: 'append' },
-      )
-      session.append('step/end', { turn: 1, step: 1 })
-      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      return Response.json({ messageId })
+      replyId = appendReply(session, 1, markdown, [
+        { type: 'text', text: 'Review these images.' },
+        { type: 'image', attachment },
+        { type: 'image', attachment: cover },
+        { type: 'file', attachment: linkedNote },
+        { type: 'file', attachment: ambiguousNote },
+      ])
+      return Response.json({ messageId: replyId })
     },
   })
   ctx.effect(() => unregister, 'Release the test fixture route')

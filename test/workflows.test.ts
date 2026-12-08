@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
-import { collectBundle, hash, imageTargets, portablePath, readResultFile, sections } from '../src/documents.js'
+import { collectBundle, hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
 import { bindImagePaths } from '../src/inputs.js'
@@ -206,6 +206,30 @@ test('keeps leading YAML metadata out of sections without dropping body text or 
     const items = sections(prefix + chapter)
     assert.equal(items.map(item => item.markdown).join(''), prefix + chapter)
   }
+})
+
+test('note aliases preserve original type prefixes and canonical Unicode IDs without repairing invalid notes', () => {
+  const one = 'Reference[^e\u0301]\n\n[^footnote:É]: First.'
+  const two = 'Reference[^footnote:é]\n\n[^E\u0301]: Second.'
+  assert.deepEqual(isolateReplyMarkdown([one, two]), [
+    'Reference[^docwen-ref-1-1-1]\n\n[^footnote:docwen-ref-1-1-1]: First.',
+    'Reference[^footnote:docwen-ref-1-2-1]\n\n[^docwen-ref-1-2-1]: Second.',
+  ])
+  const untyped = 'Default[^id] explicit[^footnote:id].\n\n[^id]: A.\n[^footnote:id]: B.'
+  assert.equal(isolateReplyMarkdown([untyped, 'Next'])[0],
+    'Default[^docwen-ref-1-1-1] explicit[^footnote:docwen-ref-1-1-1].\n\n[^docwen-ref-1-1-1]: A.\n[^footnote:docwen-ref-1-1-1]: B.')
+  const invalid = 'Note[^footnote:] and missing[^unbound].\n\n[^footnote:]: The ID is still empty.'
+  assert.deepEqual(isolateReplyMarkdown([invalid, 'Next']), [invalid, 'Next'])
+})
+
+test('only earlier replies with open top-level fences need a fence closer', () => {
+  const closed = '  ~~~~lang\r\ncode\r\n   ~~~~~ \t'
+  const indented = '    ```Not an opening fence'
+  const last = '~~~\nlast at EOF'
+  const open = '~~~'
+  assert.deepEqual(isolateReplyMarkdown([closed, indented, last]), [closed, indented, last])
+  assert.deepEqual(isolateReplyMarkdown([open, last]), ['~~~\n~~~', last])
+  assert.deepEqual(isolateReplyMarkdown([open]), [open])
 })
 
 test('keeps images in the section preview and adds only text and image descriptions to a draft', () => {
