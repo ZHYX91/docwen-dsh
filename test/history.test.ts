@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { completedReply, visibleAttachments } from '../src/history.js'
+import { completedReply, selectAttachment, visibleAttachments } from '../src/history.js'
 
 type Json = Record<string, unknown>
 const start = (turn: number) => ({ type: 'turn/start', data: { turn } })
@@ -76,4 +76,17 @@ test('a fork retains completed IDs and excludes its synthetically closed open ta
   assert.deepEqual(visibleAttachments(child), [{ type: 'image', attachment: old }])
   for (const id of ['cut', 'parent-only']) assert.throws(() => completedReply(child, id))
   assert.throws(() => completedReply(parent, 'regenerated'))
+})
+
+test('visible attachments retain each filename for one native content ID', () => {
+  const original = { ...asset('stored'), name: 'session.png' }
+  const alias = { ...original, name: 'cover.png' }
+  const excluded = { ...original, name: 'hidden.png' }
+  const events = [user(1, [image(original), image(alias), image(original)]), user(2, [image(excluded)], 'retry')]
+  const visible = visibleAttachments(events)
+  assert.deepEqual(visible, [image(original), image(alias)])
+  assert.throws(() => selectAttachment(visible, 'stored'), { code: 'attachment_ambiguous' })
+  assert.deepEqual(selectAttachment(visible, 'stored', 'cover.png').attachment, alias)
+  assert.throws(() => selectAttachment(visible, 'stored', 'hidden.png'), { code: 'file_not_found' })
+  assert.deepEqual(selectAttachment([visible[0], visible[0]], 'stored').attachment, original)
 })

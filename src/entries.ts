@@ -1,20 +1,19 @@
 import type { Result, ResultPage } from './documents.js'
+import { markdownDownloadNotice } from './result-links.js'
+import { attachmentName, type AdmittedAttachment } from './history.js'
 import type { MachineCatalog } from './machine.js'
+import { MAX_FILES_PER_TASK } from './limits.js'
+import { DocWenIssue, documentIssue } from './issues.js'
+import { INPUT_ROLES, identifier as id, keys, parseTaskRequest, record, type RemoteSource, type TaskRequest } from './task-request.js'
 
 type Json = Record<string, unknown>
-export type EntrySource =
-  | { kind: 'workspace'; path: string }
-  | { kind: 'result'; resultId: string; artifactId: string }
-  | { kind: 'attachment'; attachmentId: string }
-export type EntryIntent =
-  | { action: 'export'; messageIds: string[]; options: Json }
-  | { action: 'process'; capabilityId: string; sources: EntrySource[]; options: Json }
-export type AdmittedAttachment = { type: 'file' | 'image'; attachment: Json }
+export type EntryIntent = TaskRequest<RemoteSource>
 type DeliveredFile = { path: string; description?: string }
 export interface EntryApi {
   list(sessionId: string, signal: AbortSignal, before?: string): Promise<ResultPage>
   catalog(sessionId: string, signal: AbortSignal): Promise<MachineCatalog>
   run(sessionId: string, intent: EntryIntent, signal: AbortSignal, admitted?: readonly AdmittedAttachment[]): Promise<Result>
+  active(sessionId: string): Promise<{ id: string; progress?: number; phase?: 'awaiting_exit' } | null>
   cancel(sessionId: string, taskId: string): boolean
   delivery?(sessionId: string, resultId: string, signal: AbortSignal): Promise<DeliveredFile[]>
 }
@@ -52,91 +51,57 @@ export interface EntryHost {
 const help = [
   '/docwen capabilities [capability-id] — discover operations, options and templates',
   '/docwen results [cursor] — list saved results in this conversation',
+  '/docwen status — get the active document task and its ID',
   '/docwen export <message-id> [more IDs] — export completed replies in order',
   '/docwen process <capability-id> — process the files attached to this command in order',
   '/docwen run <JSON> — specify export or process options and ordered sources',
-  '/docwen cancel <task-id> — cancel an active operation',
+  '/docwen cancel <task-id> — cancel the task identified by status',
 ].join('\n')
 
-function record(value: unknown, name: string): Json {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Expected an object for ${name}.`)
-  return value as Json
-}
-function keys(obj: Json, allowed: string[]) {
-  if (Object.keys(obj).some(key => !allowed.includes(key))) throw new Error('Unsupported DocWen argument.')
-}
-function id(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,180}$/u.test(value)) throw new Error('Invalid DocWen identifier.')
-  return value
-}
-function bounded<T>(value: unknown, parse: (item: unknown) => T): T[] {
-  if (!Array.isArray(value) || !value.length || value.length > 32) throw new Error('Choose between 1 and 32 items.')
-  return value.map(parse)
-}
-
-function source(value: unknown): EntrySource {
-  const s = record(value, 'source')
-  if (s.kind === 'workspace') {
-    keys(s, ['kind', 'path'])
-    if (typeof s.path !== 'string' || !s.path || s.path.length > 1024 || /[\x00-\x1f]/u.test(s.path) ||
-        /^[\\/]|^[a-z][a-z\d+.\-]*:/iu.test(s.path) || s.path.split(/[\\/]/u).includes('..')) {
-      throw new Error('Choose a workspace-relative source file.')
-    }
-    return { kind: 'workspace', path: s.path }
-  }
-  if (s.kind === 'result') {
-    keys(s, ['kind', 'resultId', 'artifactId'])
-    return { kind: 'result', resultId: id(s.resultId), artifactId: id(s.artifactId) }
-  }
-  if (s.kind === 'attachment') {
-    keys(s, ['kind', 'attachmentId'])
-    return { kind: 'attachment', attachmentId: id(s.attachmentId) }
-  }
-  throw new Error('Unsupported DocWen source.')
-}
-
-function taskIntent(args: Json): EntryIntent {
-  const options = args.options === undefined ? {} : record(args.options, 'options')
-  if (args.action === 'export') {
-    keys(args, ['action', 'messageIds', 'options'])
-    return { action: 'export', messageIds: bounded(args.messageIds, id), options }
-  }
-  if (args.action === 'process') {
-    keys(args, ['action', 'capabilityId', 'sources', 'options'])
-    return { action: 'process', capabilityId: id(args.capabilityId), sources: bounded(args.sources, source), options }
-  }
-  throw new Error('Unknown DocWen action.')
-}
-
 function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Json {
-  if (raw.length > 65536) throw new Error('The DocWen command is too large.')
+  if (raw.length > 65536) throw new DocWenIssue('input_too_large')
   const line = raw.trim()
   const [verb, ...words] = line.split(/\s+/u)
-  if (attached.length && verb !== 'process') throw new Error('Use /docwen process <capability-id> with attached files.')
+  if (attached.length && verb !== 'process') throw new DocWenIssue('invalid_request', 'Use /docwen process <operation> with attached files.')
   if ((!verb || verb === 'help') && !words.length) return { action: verb || 'help' }
   if (verb === 'results' && words.length <= 1) return { action: verb, before: words[0] }
   if (verb === 'capabilities' && words.length <= 1) return { action: verb, ...(words[0] ? { capabilityId: words[0] } : {}) }
+  if (verb === 'status' && !words.length) return { action: verb }
   if (verb === 'cancel' && words.length === 1) return { action: verb, taskId: words[0] }
   if (verb === 'export') return { action: verb, messageIds: words }
   if (verb === 'process' && words.length === 1 && attached.length) {
-    return { action: verb, capabilityId: words[0], sources: attached.map(block => ({ kind: 'attachment', attachmentId: id(block.attachment.attachmentId) })) }
+    const sources = attached.map(({ attachment }) => ({
+      kind: 'attachment', attachmentId: id(attachment.attachmentId), attachmentName: attachmentName(attachment),
+    }))
+    return { action: verb, capabilityId: words[0], sources }
   }
   if (verb === 'run') {
     const parsed = record(JSON.parse(line.slice(3)), 'run')
-    return taskIntent(parsed)
+    return parseTaskRequest(parsed)
   }
-  throw new Error(help)
+  throw new DocWenIssue('invalid_request', help)
 }
 
+const warningMessages = new Map([
+  ['proofread_skipped', 'DocWen saved the file and could not run the requested proofreading checks.'],
+  ['saved_with_warnings', 'Open the saved file to check its contents.'],
+])
+
 function summary(result: Result) {
+  const warnings = [...new Set(result.warnings)].flatMap(code => {
+    const message = warningMessages.get(code)
+    return message ? [{ code, message }] : []
+  })
+  const downloadNotice = markdownDownloadNotice(result)
   return { id: result.id, label: result.label, primary: result.primary,
-    files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })) }
+    files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })),
+    warnings, ...(downloadNotice ? { downloadNotice } : {}) }
 }
 
 function catalogView(catalog: MachineCatalog, capabilityId?: string): Json {
   if (capabilityId !== undefined) {
     const selected = catalog.capabilities.find(item => item.capability_id === capabilityId)
-    if (!selected) throw new Error('This installation does not advertise that capability.')
+    if (!selected) throw new DocWenIssue('unsupported_operation')
     return { id: capabilityId, availability: selected.availability, inputs: selected.input_shape, outputs: selected.output_shape,
       options: selected.options_schema }
   }
@@ -147,13 +112,16 @@ function catalogView(catalog: MachineCatalog, capabilityId?: string): Json {
 
 const parameters = {
   type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: { type: 'string', enum: ['capabilities', 'results', 'export', 'process', 'cancel'] },
+    action: { type: 'string', enum: ['capabilities', 'results', 'status', 'export', 'process', 'cancel'] },
     capabilityId: { type: 'string', description: 'Use an ID advertised by capabilities. Optional to describe one capability.' },
-    taskId: { type: 'string' }, before: { type: 'string', description: 'Next cursor from a previous results listing.' },
-    messageIds: { type: 'array', items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
-    sources: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    taskId: { type: 'string', description: 'Active task ID returned by status.' },
+    before: { type: 'string', description: 'Next cursor from a previous results listing.' },
+    messageIds: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
+    sources: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
       kind: { type: 'string', enum: ['workspace', 'attachment', 'result'] }, path: { type: 'string', description: 'Requested workspace-relative file.' },
-      attachmentId: { type: 'string' }, resultId: { type: 'string' }, artifactId: { type: 'string' },
+      attachmentId: { type: 'string' }, attachmentName: { type: 'string', description: 'Exact filename when the attachment ID has several names.' },
+      resultId: { type: 'string' }, artifactId: { type: 'string' },
+      role: { type: 'string', enum: INPUT_ROLES }, logicalPath: { type: 'string', description: 'Relative path used for linked resources.' },
     } } }, options: { type: 'object', additionalProperties: true, description: 'Options declared for the selected capability.' },
   },
 }
@@ -173,26 +141,38 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
       const requested = args.capabilityId === undefined ? undefined : id(args.capabilityId)
       return { value: catalogView(await api.catalog(session.id, signal), requested) }
     }
+    if (args.action === 'status') {
+      keys(args, ['action'])
+      const active = await api.active(session.id)
+      signal.throwIfAborted()
+      return { value: { active } }
+    }
     if (args.action === 'cancel') {
       keys(args, ['action', 'taskId'])
       return { value: { cancellationRequested: api.cancel(session.id, id(args.taskId)) } }
     }
-    const result = await api.run(session.id, taskIntent(args), signal, admitted)
+    const result = await api.run(session.id, parseTaskRequest(args), signal, admitted)
     return { value: { result: summary(result) }, result }
   }
 
   ctx.inject(['commands'], scope => scope.commands?.register({
     name: 'docwen', description: 'Process documents in this conversation without a model call.',
-    input: { hint: 'help, capabilities, results, export, process, run or cancel', attachments: true }, recordInput: false,
+    input: { hint: 'help, capabilities, results, status, export, process, run or cancel', attachments: true }, recordInput: false,
     async handler({ agent, rawInput, attachments, signal }) {
       try {
         const args = commandInput(rawInput, attachments)
         const { value, result } = await invoke(agent.session, args, signal, attachments)
-        return { kind: 'success', text: result ? `Saved ${result.label} (${result.id}). Open DocWen in the session panel.`
-          : 'help' in value ? String(value.help) : JSON.stringify(value, null, 2) }
+        if (result) {
+          const saved = summary(result)
+          return { kind: 'success', text: [
+            `Saved ${saved.label} (${saved.id}). ${saved.downloadNotice ?? 'Open DocWen in the session panel.'}`,
+            ...saved.warnings.map(warning => warning.message),
+          ].join('\n') }
+        }
+        return { kind: 'success', text: 'help' in value ? String(value.help) : JSON.stringify(value, null, 2) }
       } catch (error) {
         signal.throwIfAborted()
-        return { kind: 'error', text: error instanceof Error ? error.message : 'The DocWen operation failed.' }
+        return { kind: 'error', text: documentIssue(error).message }
       }
     },
   }))
@@ -205,9 +185,12 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
         render: (_args, output) => [{ type: 'text', text: JSON.stringify(output) }] },
       async execute(raw, exec) {
         const session = exec.agent?.session
-        if (!session) throw new Error('DocWen requires a conversation.')
+        if (!session) throw new DocWenIssue('session_unavailable')
         const boundary = scope.agents?.turnBoundaryOf(session)
-        const { value, result } = await invoke(session, record(raw, 'arguments'), exec.signal)
+        const { value, result } = await invoke(session, record(raw, 'arguments'), exec.signal).catch(error => {
+          exec.signal.throwIfAborted()
+          throw documentIssue(error)
+        })
         if (result && boundary && boundary.openTurnStartSeq !== null && api.delivery) {
           try {
             const files = await api.delivery(session.id, result.id, exec.signal)

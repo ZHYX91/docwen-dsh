@@ -1,11 +1,13 @@
+import { requestIssue } from './client-messages.js'
 import type { Result, ResultPage } from './documents.js'
-import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type Options, type Reply } from './client-model.js'
+import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type OptionDrafts, type Options, type Reply } from './client-model.js'
 
 export interface WorkbenchDraft {
   items: Item[]
   path: string
   selected: string
   options: Options
+  optionDrafts: OptionDrafts
   preview: string
 }
 export interface ResultView {
@@ -20,7 +22,18 @@ export interface Active {
   phase?: 'awaiting_exit'
   progress?: number | { completed?: number; total?: number; message?: string }
 }
+interface Connection {
+  status: 'idle' | 'checking' | 'ready' | 'failed'
+  version?: string
+  code?: string
+}
+interface SessionStatus {
+  active: Active | null
+  resultRevision: string
+}
+type ErrorSource = 'results' | 'status' | 'attachments' | 'request'
 interface State {
+  connection: Connection
   results: Result[]
   resultsCursor?: string
   catalog?: Catalog
@@ -35,15 +48,39 @@ interface State {
   workbench: WorkbenchDraft
   resultViews: Record<string, ResultView>
   exportOptions: Record<string, Options>
+  exportOptionDrafts: Record<string, OptionDrafts>
 }
 function initialState(): State {
-  return { results: [], attachments: [], jobs: [], replies: [], active: null, running: false, stopping: false,
-    workbench: { items: [], path: '', selected: '', options: {}, preview: '' }, resultViews: {}, exportOptions: {} }
+  return { connection: { status: 'idle' }, results: [], attachments: [], jobs: [], replies: [],
+    active: null, running: false, stopping: false,
+    workbench: { items: [], path: '', selected: '', options: {}, optionDrafts: {}, preview: '' },
+    resultViews: {}, exportOptions: {}, exportOptionDrafts: {} }
 }
+export function hasUnconfirmedJobs(jobs: Job[]) {
+  return jobs.some(job => job.status === 'uncertain')
+}
+
+const runConnectionStatuses = new Map([
+  ['docwen_not_found', 404], ['docwen_permission_denied', 403], ['docwen_incompatible', 409], ['docwen_unavailable', 503],
+])
+export function isRunConnectionIssue(code: string | undefined): boolean {
+  return code !== undefined && runConnectionStatuses.has(code)
+}
+
 function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job {
   // Retrying only needs input bytes for failed rows. Finished rows keep their display metadata.
   const intent = job.intent.action === 'process' ? { ...job.intent, inputs: [] } : job.intent
   return { ...job, intent, status, resultId }
+}
+
+// The list endpoint orders cursors by publication time, then by result ID.
+function cursorReached(next: string, end: string) {
+  if (next === end) return true
+  const [nextTime, nextId] = next.split(':')
+  const [endTime, endId] = end.split(':')
+  if (!nextTime || !endTime || !nextId || !endId) return false
+  return Number(nextTime) < Number(endTime) ||
+    (nextTime === endTime && nextId.localeCompare(endId) <= 0)
 }
 
 export class SessionBinding {
@@ -53,12 +90,18 @@ export class SessionBinding {
   private state: State = initialState()
   private revision = 0
   private resultSequence = 0
+  private pendingResultFetches = 0
+  private errorSource?: ErrorSource
+  private observedResultRevision?: string
+  private olderPagesLoaded = false
   private attachmentSequence = 0
   private sequence = 0
+  private statusWatchers = 0
+  private stopStatusPoll?: () => void
   private disposed = false
   private lifecycle = new AbortController()
-  private request?: AbortController
-  private loading?: Promise<void>
+  private request?: { controller: AbortController; dispatched: boolean }
+  private loading?: { control: AbortController; done: Promise<void> }
   constructor(readonly sessionId: string) {}
   snapshot = () => this.state
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
@@ -66,6 +109,11 @@ export class SessionBinding {
     if (this.disposed) return
     this.state = { ...this.state, ...changes }
     this.listeners.forEach(fn => fn())
+  }
+  private setError(source: ErrorSource, error?: string) {
+    if (this.disposed || (error === undefined && source !== this.errorSource)) return
+    this.errorSource = error === undefined ? undefined : source
+    if (error !== this.state.error) this.set({ error })
   }
   updateWorkbench(changes: Partial<WorkbenchDraft>) {
     this.set({ workbench: { ...this.state.workbench, ...changes } })
@@ -77,55 +125,122 @@ export class SessionBinding {
   updateExportOptions(scope: string, options: Options) {
     this.set({ exportOptions: { ...this.state.exportOptions, [scope]: options } })
   }
+  updateExportOptionDrafts(scope: string, drafts: OptionDrafts) {
+    this.set({ exportOptionDrafts: { ...this.state.exportOptionDrafts, [scope]: drafts } })
+  }
   private url(action: string, fields: Record<string, string> = {}, upload = false) {
     return api(this.sessionId, action, fields, upload)
   }
   refreshCatalog = async (force = false) => {
-    if (this.state.catalog && !force) return
-    if (this.loading) return this.loading
-    this.loading = json<Catalog>(this.url('catalog'), { signal: this.lifecycle.signal })
-      .then(catalog => this.set({ catalog, error: undefined })).catch(error => this.set({ error: String(error) }))
-      .finally(() => { this.loading = undefined })
-    return this.loading
+    if (this.disposed || (this.state.connection.status === 'ready' && !force)) return
+    if (this.loading) return this.loading.done
+    const control = new AbortController()
+    const signal = AbortSignal.any([control.signal, this.lifecycle.signal])
+    const done = json<Catalog>(this.url('catalog'), { signal }).then(catalog => {
+      if (!signal.aborted) this.set({ catalog, connection: { status: 'ready', version: catalog.version } })
+    }).catch(error => {
+      if (!signal.aborted) this.set({ catalog: undefined,
+        connection: { status: 'failed', code: requestIssue(error, 'docwen_unavailable') } })
+    }).finally(() => { if (this.loading?.control === control) this.loading = undefined })
+    this.loading = { control, done }
+    this.set({ connection: { status: 'checking' } })
+    return done
   }
   refreshResults = (signal = this.lifecycle.signal) => this.fetchResults(signal)
   moreResults = () => {
     const before = this.state.resultsCursor
     if (before) return this.fetchResults(this.lifecycle.signal, before)
   }
-  private async fetchResults(signal: AbortSignal, before?: string) {
+  private async fetchResults(signal: AbortSignal, before?: string): Promise<boolean> {
     const revision = this.revision
     const sequence = ++this.resultSequence
-    const isCurrent = () => !signal.aborted && revision === this.revision && sequence === this.resultSequence
+    const isCurrent = () => !this.disposed && !signal.aborted &&
+      revision === this.revision && sequence === this.resultSequence
+    const end = this.state.resultsCursor
+    if (!isCurrent()) return false
+    this.pendingResultFetches++
     try {
-      const page = await json<ResultPage>(this.url('list', before ? { before } : {}), { signal })
-      if (!isCurrent()) return
-      if (!before) this.set({ results: page.results, resultsCursor: page.next })
-      else {
-        const seen = new Set(this.state.results.map(result => result.id))
-        this.set({ results: [...this.state.results, ...page.results.filter(result => !seen.has(result.id))],
-          resultsCursor: page.next })
-      }
-    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
+      const results = before ? [...this.state.results] : []
+      const seen = new Set(results.map(result => result.id))
+      const cursors = new Set<string>()
+      let next = before
+      do {
+        const page = await json<ResultPage>(this.url('list', next ? { before: next } : {}), { signal })
+        if (!isCurrent()) return false
+        for (const result of page.results) {
+          if (seen.has(result.id)) continue
+          seen.add(result.id)
+          results.push(result)
+        }
+        next = page.next
+        if (!next || before || !this.olderPagesLoaded || (end && cursorReached(next, end))) break
+        if (cursors.has(next)) throw new Error('Repeated results cursor.')
+        cursors.add(next)
+      } while (true)
+      // Revisit loaded pages from the head so deleted results disappear and
+      // inserts that cross page boundaries leave one continuous list.
+      if (before) this.olderPagesLoaded = true
+      else if (!results.length) this.olderPagesLoaded = false
+      this.set({ results, resultsCursor: next })
+      this.setError('results')
+      return true
+    } catch (error) {
+      if (isCurrent()) this.setError('results', requestIssue(error))
+      return false
+    } finally {
+      this.pendingResultFetches--
+    }
   }
-  refreshAttachments = async (signal: AbortSignal) => {
+  refreshAttachments = async (signal = AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(15_000)])) => {
     const sequence = ++this.attachmentSequence
     const isCurrent = () => !signal.aborted && !this.disposed && sequence === this.attachmentSequence
     try {
       const attachments = await json<Attachment[]>(this.url('attachments'), { signal })
-      if (isCurrent()) this.set({ attachments })
-    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
+      if (isCurrent()) {
+        this.set({ attachments })
+        this.setError('attachments')
+      }
+    } catch (error) { if (isCurrent()) this.setError('attachments', requestIssue(error)) }
+  }
+  watchStatus = () => {
+    if (this.disposed) return () => {}
+    if (++this.statusWatchers === 1) {
+      const control = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const poll = async () => {
+        await this.refreshActive(control.signal)
+        if (!control.signal.aborted)
+          timer = setTimeout(poll, this.state.active || this.state.running ? 800 : 6000)
+      }
+      this.stopStatusPoll = () => {
+        control.abort()
+        clearTimeout(timer)
+      }
+      void poll()
+    }
+    let watching = true
+    return () => {
+      if (!watching || this.disposed) return
+      watching = false
+      if (--this.statusWatchers === 0) {
+        this.stopStatusPoll?.()
+        this.stopStatusPoll = undefined
+      }
+    }
   }
   refreshActive = async (signal: AbortSignal) => {
     const generation = ++this.sequence
+    const isCurrent = () => !signal.aborted && !this.disposed && generation === this.sequence
     try {
-      const active = await json<Active | null>(this.url('active'), { signal })
-      if (signal.aborted || this.disposed || generation !== this.sequence) return
-      const previous = this.state.active
-      if (active || previous) this.set({ active })
-      if (previous && !active && !this.state.running) await this.refreshResults(signal)
+      const { active, resultRevision } = await json<SessionStatus>(this.url('status'), { signal })
+      if (!isCurrent()) return
+      if (typeof resultRevision !== 'string') throw new Error('Missing result revision.')
+      if (active || this.state.active) this.set({ active })
+      this.setError('status')
+      if (resultRevision !== this.observedResultRevision && !this.state.running && !this.pendingResultFetches &&
+        await this.refreshResults(signal) && isCurrent()) this.observedResultRevision = resultRevision
     } catch (error) {
-      if (!signal.aborted && !this.disposed && generation === this.sequence) this.set({ error: String(error) })
+      if (isCurrent()) this.setError('status', requestIssue(error))
     }
   }
   toggle(reply: Reply) {
@@ -146,33 +261,45 @@ export class SessionBinding {
     this.revision++
     this.set({ results: [result, ...this.state.results.filter(r => r.id !== result.id)] })
   }
-  submit = async (jobs: Job[], retry = false) => {
-    if (this.disposed || this.state.running || this.state.active || !jobs.length) return
-    const queue = retry ? jobs.map(j => (j.status === 'failed' || j.status === 'uncertain') ? { ...j, status: 'queued' as const, error: undefined } : j) : [...jobs]
-    if (!queue.some(j => j.status === 'queued')) return
+  submit = async (jobs: Job[]) => {
+    if (hasUnconfirmedJobs(this.state.jobs)) return
+    await this.runJobs(jobs)
+  }
+  retry = (taskId?: string) => this.runJobs(this.state.jobs, true, taskId)
+  private async runJobs(jobs: Job[], retry = false, retryId?: string) {
+    if (this.disposed || this.state.running || this.state.active ||
+        this.state.connection.status === 'failed' || this.state.connection.status === 'checking') return
+    const eligible = (job: Job) => (retryId === undefined || retryId === job.taskId) &&
+      (job.status === 'queued' || (retry && (job.status === 'failed' || job.status === 'uncertain')))
+    if (!jobs.some(eligible)) return
+    const queue = [...jobs]
+    this.errorSource = undefined
     this.set({ jobs: queue, running: true, stopping: false, error: undefined })
     try {
       for (let index = 0; index < queue.length; index++) {
-        if (this.disposed || queue[index].status !== 'queued') continue
-        if (this.state.stopping) { queue[index] = finish(queue[index], 'cancelled'); continue }
+        if (this.disposed || !eligible(queue[index])) continue
+        const beforeRetry = queue[index]
+        const cancelledBeforeDispatch = () => beforeRetry.status === 'uncertain' ? beforeRetry : finish(queue[index], 'cancelled')
+        if (this.state.stopping) { queue[index] = cancelledBeforeDispatch(); continue }
         const previousId = retry ? queue[index].taskId : undefined
         const taskId = previousId ?? identifier()
-        const request = new AbortController()
+        const request = { controller: new AbortController(), dispatched: false }
         this.request = request
-        const signal = AbortSignal.any([this.lifecycle.signal, request.signal])
-        queue[index] = { ...queue[index], taskId, status: 'running' }
+        const signal = AbortSignal.any([this.lifecycle.signal, request.controller.signal])
+        queue[index] = { ...beforeRetry, taskId, status: 'running', error: undefined }
         this.set({ jobs: [...queue], busyId: taskId })
         try {
           // Read back the exact attempt before a manual retry. If the result appears
           // between this lookup and the POST, the host also fences the same ID.
           let result = previousId ? await this.savedResult(taskId, signal) : undefined
           if (!result && this.state.stopping) {
-            queue[index] = finish(queue[index], 'cancelled')
+            queue[index] = cancelledBeforeDispatch()
             continue
           }
           if (!result) {
             signal.throwIfAborted()
             const { body, multipart } = wireIntent(queue[index].intent)
+            request.dispatched = true
             result = await json<Result>(this.url('run', { taskId }, multipart), {
               method: 'POST', headers: multipart ? { 'x-docwen-dsh': '1' } : { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
               body, signal,
@@ -182,16 +309,29 @@ export class SessionBinding {
           this.acceptResult(result)
           queue[index] = finish(queue[index], 'done', taskId)
         } catch (error) {
+          const connectionIssue = request.dispatched && error instanceof HttpFailure && error.code &&
+            runConnectionStatuses.get(error.code) === error.status ? error.code : undefined
           const saved = await this.savedResult(taskId, this.lifecycle.signal)
           if (saved) {
             this.acceptResult(saved)
             queue[index] = finish(queue[index], 'done', taskId)
-          } else if (this.state.stopping && error instanceof HttpFailure && error.status < 500 &&
-            error.code !== 'process_exit_unconfirmed') {
+          } else if (error instanceof HttpFailure && error.code === 'request_cancelled') {
             queue[index] = finish(queue[index], 'cancelled')
           } else {
-            const rejected = error instanceof HttpFailure && [400, 403, 404, 413, 422].includes(error.status)
-            queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain', error: String(error) }
+            // A rejected retry does not resolve an earlier attempt whose outcome was unknown.
+            const rejected = connectionIssue ? beforeRetry.status !== 'uncertain' : error instanceof HttpFailure && (
+              [400, 403, 404, 413, 422].includes(error.status) ||
+              error.code === 'task_timeout' ||
+              (error.code === 'task_busy' && beforeRetry.status !== 'uncertain')
+            )
+            queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
+              error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }
+          }
+          if (connectionIssue) {
+            this.loading?.control.abort()
+            this.loading = undefined
+            this.set({ catalog: undefined, connection: { status: 'failed', code: connectionIssue } })
+            break
           }
         } finally {
           this.request = undefined
@@ -205,14 +345,19 @@ export class SessionBinding {
     const taskId = this.state.busyId ?? this.state.active?.id
     if (!taskId || this.state.stopping) return
     this.set({ stopping: true })
+    if (this.request && !this.request.dispatched) {
+      this.request.controller.abort()
+      return
+    }
     try {
       const result = await this.post('cancel', { taskId })
       if (!result.ok) {
         // The upload may still be arriving at the host, before a task is registered.
-        if (this.state.busyId === taskId) this.request?.abort()
+        if (this.state.busyId === taskId) this.request?.controller.abort()
         await this.refreshResults()
       }
-    } catch (error) { this.set({ error: String(error), stopping: false }) }
+      this.setError('request')
+    } catch (error) { this.setError('request', requestIssue(error)); this.set({ stopping: false }) }
     finally { if (!this.state.running) this.set({ stopping: false }) }
   }
   async remove(resultId: string) {
@@ -223,11 +368,20 @@ export class SessionBinding {
       const resultViews = { ...this.state.resultViews }
       delete resultViews[resultId]
       this.set({ results: this.state.results.filter(r => r.id !== resultId), resultViews })
-    } catch (error) { this.set({ error: String(error) }) }
+      this.setError('request')
+    } catch (error) { this.setError('request', requestIssue(error)) }
   }
   private post(action: string, params: unknown) {
     return json<{ ok: boolean }>(this.url(action), { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
-  dispose() { this.disposed = true; this.lifecycle.abort(); this.listeners.clear(); this.state = initialState() }
+  dispose() {
+    this.disposed = true
+    this.stopStatusPoll?.()
+    this.stopStatusPoll = undefined
+    this.statusWatchers = 0
+    this.lifecycle.abort()
+    this.listeners.clear()
+    this.state = initialState()
+  }
 }

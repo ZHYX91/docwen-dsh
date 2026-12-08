@@ -1,3 +1,5 @@
+import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignment.js'
+import { attachmentKey, type InputRole } from './task-request.js'
 import type { Result, ResultFile } from './documents.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
 
@@ -6,6 +8,7 @@ export const IMPORT = 'convert.docx.to_markdown'
 export const LAYOUT_MERGE = 'docwen-dsh.merge-layouts'
 
 export type Options = Record<string, unknown>
+export interface OptionDrafts { [name: string]: string | OptionDrafts }
 export type Text = (en: string, zh: string) => string
 export interface Schema {
   type?: string
@@ -19,11 +22,11 @@ export interface Schema {
   'x-docwen-resource-kind'?: string
   'x-docwen-resource-target'?: string
 }
-interface Slot { role: string; min_items: number; max_items?: number; media_types: string[] }
+
 export interface Capability {
   capability_id: string
   availability: string
-  input_shape: { slots: Slot[] }
+  input_shape: { slots: InputSlot[] }
   output_media_types: string[]
   options_schema: Schema
   operation: string
@@ -39,27 +42,81 @@ export function workbenchOptions(capability?: Capability): Options {
   return options
 }
 export interface Resource { id: string; name: string; target?: string; is_default?: boolean }
-export interface Catalog { capabilities: Capability[]; templates: Resource[]; numberingSchemes: Resource[]; optimizations: Resource[] }
-export interface Attachment { id: string; name: string; mediaType: string }
+export interface Catalog { version?: string; capabilities: Capability[]; templates: Resource[]; numberingSchemes: Resource[]; optimizations: Resource[] }
+export interface Attachment { id: string; name: string; mediaType: string; bytes?: number }
 export type Source =
   | { kind: 'upload'; file: File }
   | { kind: 'workspace'; path: string }
-  | { kind: 'attachment'; attachmentId: string }
+  | { kind: 'attachment'; attachmentId: string; attachmentName: string }
   | { kind: 'result'; resultId: string; artifactId: string }
-export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: 'source' | 'linked_resource' }
+export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: InputRole; resultCreated?: string }
 export interface Reply { id: string; label: string }
 export type Intent =
   | { action: 'export'; messageIds: string[]; options: Options }
   | { action: 'process'; capabilityId: string; options: Options; inputs: Item[] }
-export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled'; error?: string; taskId?: string; resultId?: string }
+export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled';
+  error?: string; taskId?: string; resultId?: string; exportScope?: string }
 
 export { fileMedia } from './media.js'
 export function identifier(): string {
   return crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, ch =>
     (Number(ch) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(ch) / 4)))).toString(16))
 }
+export function attachmentChoices(attachments: Attachment[], t: Text) {
+  const counts = new Map<string, number>()
+  const positions = new Map<string, number>()
+  for (const { name } of attachments) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return attachments.map(attachment => {
+    const { id, name, bytes } = attachment
+    let label = name
+    if ((counts.get(name) ?? 0) > 1) {
+      const position = (positions.get(name) ?? 0) + 1
+      positions.set(name, position)
+      const enSize = bytes === undefined ? '' : ', ' + bytes + ' B'
+      const zhSize = bytes === undefined ? '' : '，' + bytes + ' 字节'
+      label += t(' (#' + position + enSize + ')', '（第 ' + position + ' 个' + zhSize + '）')
+    }
+    return { ...attachment, value: attachmentKey(id, name), label }
+  })
+}
+export function attachmentItem(attachment: Attachment & { label: string }): Item {
+  return { key: identifier(), label: attachment.label, bytes: attachment.bytes, media: attachment.mediaType,
+    source: { kind: 'attachment', attachmentId: attachment.id, attachmentName: attachment.name } }
+}
+
+export function savedResultTitle(label: string, t: Text): string {
+  if (label === 'Conversation reply') return t(label, '会话回复')
+  if (label === 'Conversation replies') return t(label, '合编会话回复')
+  return label
+}
+
+const resultTimeOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
+}
+const resultTimeFormats = {
+  en: new Intl.DateTimeFormat('en-US', resultTimeOptions),
+  zh: new Intl.DateTimeFormat('zh-CN', resultTimeOptions),
+}
+export function resultTime(created: string | undefined, t: Text): string | undefined {
+  if (!created) return
+  const date = new Date(created)
+  if (Number.isNaN(date.getTime())) return
+  return resultTimeFormats[t('en', 'zh') === 'zh' ? 'zh' : 'en'].format(date)
+}
+function savedFileLabel(path: string, created: string | undefined, t: Text): string {
+  const timestamp = resultTime(created, t)
+  return timestamp ? path + ' · ' + timestamp : path
+}
+export function savedFileOption(result: Result, file: ResultFile, t: Text) {
+  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.created, t) }
+}
+export function itemLabel(item: Item, t: Text): string {
+  return savedFileLabel(item.label, item.resultCreated, t)
+}
 export function resultItem(result: Result, file: ResultFile): Item {
-  return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, source: { kind: 'result', resultId: result.id, artifactId: file.id } }
+  return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, resultCreated: result.created,
+    source: { kind: 'result', resultId: result.id, artifactId: file.id } }
 }
 export function shifted<T>(values: T[], index: number, delta: number): T[] {
   const to = index + delta
@@ -68,37 +125,36 @@ export function shifted<T>(values: T[], index: number, delta: number): T[] {
   ;[copy[index], copy[to]] = [copy[to], copy[index]]
   return copy
 }
-export function sourceSlot(cap: Capability): Slot | undefined {
-  if (cap.input_shape.slots.some(s => s.role !== 'source' && s.min_items > 0)) return undefined
+export function sourceSlot(cap: Capability): InputSlot | undefined {
   return cap.input_shape.slots.find(s => s.role === 'source')
 }
 export function available(cap: Capability): boolean {
   return cap.availability === 'available' || cap.availability === 'limited'
 }
-function withResources(cap: Capability, items: Item[]): Item[] | undefined {
-  const primary = sourceSlot(cap)
-  const linked = cap.input_shape.slots.find(s => s.role === 'linked_resource')
-  if (!primary || !linked || primary.max_items !== 1) return
-  const mains = items.filter(item => primary.media_types.includes(item.media))
-  const images = items.filter(item => !primary.media_types.includes(item.media))
-  if (mains.length !== 1 || !images.length || !images.every(item => linked.media_types.includes(item.media))
-    || images.length < linked.min_items || (linked.max_items !== undefined && images.length > linked.max_items)) return
-  return items.map(item => ({ ...item, role: primary.media_types.includes(item.media) ? 'source' : 'linked_resource' }))
-}
 export function compatible(cap: Capability, items: Item[]): boolean {
   if (cap.capability_id === LAYOUT_MERGE && !items.some(i => i.media !== 'application/pdf')) return false
-  const slot = sourceSlot(cap)
-  return available(cap) && !!slot && (items.every(item => slot.media_types.includes(item.media)) || !!withResources(cap, items))
+  if (!available(cap) || !sourceSlot(cap)) return false
+  const slots = cap.input_shape.slots
+  const chosen = matchInputSlots(slots, items)
+  return !!chosen && (items.length === 0 || slots.every(slot =>
+    slot.role === 'source' || slot.min_items === 0 || chosen.includes(slot)))
 }
 export function jobsFor(cap: Capability, items: Item[], options: Options): Job[] {
-  const slot = sourceSlot(cap)
-  if (!slot || !compatible(cap, items) || items.length < slot.min_items || !items.length) return []
-  const linked = withResources(cap, items)
-  const groups = linked ? [linked] : slot.max_items === 1 ? items.map(item => [item]) : [items]
-  if (!linked && groups.some(group => slot.max_items !== undefined && group.length > slot.max_items)) return []
-  if (groups.some(group => group.length > MAX_FILES_PER_TASK ||
-    group.some(item => (item.bytes ?? 0) > MAX_DOCUMENT) ||
-    group.reduce((size, item) => size + (item.bytes ?? 0), 0) > MAX_RESULT)) return []
+  if (!items.length || !compatible(cap, items)) return []
+  const slots = cap.input_shape.slots
+  const source = sourceSlot(cap)!
+  const chosen = matchInputSlots(slots, items)!
+  const sourcesOnly = chosen.every(slot => slot === source)
+  const assigned = items.map((item, index) => chosen[index].role === 'source' && !item.role
+    ? item : { ...item, role: chosen[index].role as InputRole })
+  const independent = source.max_items === 1 && sourcesOnly
+  const groups = independent ? assigned.map(item => [item]) : [assigned]
+  if (groups.some(group => {
+    const assignedSlots = matchInputSlots(slots, group)
+    return !assignedSlots || !fitsInputSlots(slots, assignedSlots) ||
+      group.length > MAX_FILES_PER_TASK || group.some(item => (item.bytes ?? 0) > MAX_DOCUMENT) ||
+      group.reduce((size, item) => size + (item.bytes ?? 0), 0) > MAX_RESULT
+  })) return []
   return groups.map(inputs => ({ label: inputs.map(i => i.label).join(', '), status: 'queued',
     intent: { action: 'process', capabilityId: cap.capability_id, options, inputs } }))
 }
@@ -111,8 +167,8 @@ export function wireIntent(intent: Intent): { body: BodyInit; multipart: boolean
     if (source.kind !== 'upload') return { ...source, ...assignment }
     multipart = true
     const field = 'file' + index
-    form.append(field, source.file, source.file.name)
-    return { kind: 'upload', field, ...assignment }
+    form.append(field, source.file, field)
+    return { kind: 'upload', field, name: source.file.name, ...assignment }
   })
   const value = JSON.stringify({ action: 'process', capabilityId: intent.capabilityId, options: intent.options, sources })
   if (!multipart) return { body: value, multipart: false }

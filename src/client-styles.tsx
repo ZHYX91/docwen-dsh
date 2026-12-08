@@ -62,6 +62,15 @@ const styles = `
 .docwen-dsh pre { padding: .5rem; background: var(--dsw-alias-bg-base, Canvas); border-radius: 4px; }
 .docwen-dsh summary { cursor: pointer; }
 .docwen-dsh h4 { margin-block: 1rem .5rem; }
+.docwen-dsh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+.docwen-dsh-actions button { margin-block: 0; }
+.docwen-dsh :where([data-docwen-workbench], [data-docwen-results]) {
+  scroll-margin-block: .4rem;
+}
 `
 
 export function ClientStyles() { return <style>{styles}</style> }

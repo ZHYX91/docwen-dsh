@@ -19,12 +19,12 @@ const greenPng =
   'iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAE0lEQVR4nGNk+M+ABpjQBagrBAByrgELM2WLhgAAAABJRU5ErkJggg=='
 const docxMedia = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-function twoPagePdf() {
+export function twoPagePdf(offset = 0) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 600] /Resources << >> >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${300 + offset} ${400 + offset}] /Resources << >> >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${500 + offset} ${600 + offset}] /Resources << >> >>`,
   ]
   let text = '%PDF-1.4\n'
   const offsets = objects.map((object, index) => {
@@ -160,7 +160,9 @@ export async function withInstalledHost(options, callback) {
       : await realpath(binary)
     await access(docwen)
     await mkdir(workspace)
-    await writeFile(path.join(workspace, 'figure.png'), Buffer.from(bluePng, 'base64'))
+    for (const name of ['figure.png', 'figure#notes.png', 'a chart.png']) {
+      await writeFile(path.join(workspace, name), Buffer.from(bluePng, 'base64'))
+    }
     const npm = await npmCli()
     const tarball = options.tarball ?? process.env.DOCWEN_DSH_TEST_PACKAGE ?? (await pack(packageDir, root, npm))
     const fixture = await pack(path.join(packageDir, 'test/fixtures/session-history'), root, npm)
@@ -169,6 +171,8 @@ export async function withInstalledHost(options, callback) {
       DSH_HOME: path.join(root, 'home'),
       DOCWEN_SMOKE_SESSION: sessionId,
       DOCWEN_DSH_EXECUTABLE: path.resolve(docwen),
+      DOCWEN_DATA_DIR: path.join(root, 'docwen-data'),
+      DOCWEN_CONFIG_DIR: path.join(root, 'docwen-config'),
       DOCWEN_RUNTIME_ROOT: path.join(root, 'runtime'),
     }
     await exec(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', tarball, fixture], {
@@ -216,7 +220,9 @@ export async function withInstalledHost(options, callback) {
     assert.ok(catalog.capabilities.some((cap) => cap.capability_id === 'convert.markdown_source.to_docx'))
     const preview = await getJSON('preview', { messageId })
     assert.match(preview.markdown, /historic reply/u)
-    assert.equal(preview.images.length, 2)
+    assert.equal(preview.imageCount, 2)
+    const reply = await getJSON('reply', { messageId })
+    assert.equal(reply.previewAvailable, true)
     const template =
       catalog.templates.find((it) => it.target === 'docx' && it.is_default === true) ??
       catalog.templates.find((it) => it.target === 'docx')
@@ -243,6 +249,7 @@ export async function withInstalledHost(options, callback) {
       request,
       rpc,
       root,
+      coreDataDir: env.DOCWEN_DATA_DIR,
       workspace,
       sessionId,
       messageId,
@@ -284,7 +291,7 @@ async function cancelPendingUpload(request, uri) {
   const body = new ReadableStream({
     start(controller) {
       controller.enqueue(new TextEncoder().encode(`--${boundary}\r\n` +
-        'Content-Disposition: form-data; name="file0"; filename="incomplete.docx"\r\n' +
+        'Content-Disposition: form-data; name="file0"; filename="file0"\r\n' +
         `Content-Type: ${docxMedia}\r\n\r\nPK`))
     },
   })
@@ -302,7 +309,7 @@ async function cancelPendingUpload(request, uri) {
     const deadline = AbortSignal.timeout(15000)
     for (;;) {
       deadline.throwIfAborted()
-      const active = await (await checked(await request(uri('active'), { signal: deadline }))).json()
+      const { active } = await (await checked(await request(uri('status'), { signal: deadline }))).json()
       if (predicate(active)) return
       await delay(30, undefined, { signal: deadline })
     }
@@ -372,18 +379,119 @@ async function verifyHost({
     const ids = await listIds()
     await rm(fixtureImage)
     const failed = await exportReply()
-    assert.equal(failed.ok, false, 'missing required image cannot generate a new export')
-    assert.match((await failed.json()).error, /Cannot read the referenced image: figure.png/u)
+    assert.equal(failed.status, 422, 'missing required image cannot generate a new export')
+    const issue = await failed.json()
+    assert.equal(issue.code, 'linked_image_unavailable')
+    assert.match(issue.error, /conversation or its workspace/u)
+    assert.doesNotMatch(issue.error, /figure\.png/u)
     assert.deepEqual(await listIds(), ids, 'failure does not publish any result')
     assert.deepEqual(await savedFile(exported.id), docx, 'old saved bytes remain downloadable without the image')
   } finally {
     await writeFile(fixtureImage, oldImage)
   }
   console.log('Saved Word bytes survive changes and deletion; re-export checks the current workspace image.')
+
+  const combinedSessionId = 'combined-' + randomUUID()
+  await rpc('session/create', { request: { sessionId: combinedSessionId, cwd: workspace } })
+  const { messageIds } = await (await checked(await request('/api/docwen-smoke-seed?' +
+    new URLSearchParams({ combinedSessionId }), { method: 'POST' }))).json()
+  const combined = await (await checked(await request(uri('run', { sessionId: combinedSessionId }), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'export', messageIds,
+      options: { template_name: template.id, markdown_extensions: { input: { typed_endnotes: true, extended_headings: true } } },
+    }),
+  }))).json()
+  const combinedBytes = await (await checked(await request(uri('file', {
+    sessionId: combinedSessionId, resultId: combined.id,
+  })))).arrayBuffer()
+  const combinedWord = unzipSync(new Uint8Array(combinedBytes))
+  const combinedDocument = strFromU8(combinedWord['word/document.xml'])
+  assert.match(combinedDocument, /First combined reply[\s\S]*Second combined reply/u)
+  assert.doesNotMatch(combinedDocument, /Second reply metadata only|missing-second-cover\.png/u)
+  const drawingSizes = [...combinedDocument.matchAll(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/gu)]
+    .map(([, width, height]) => [Number(width) / 9525, Number(height) / 9525])
+  assert.deepEqual(drawingSizes, [[30, 15], [20, 10], [26, 13]], 'Keep each authored image size')
+  assert.match(combinedDocument, /descr="Markdown chart"/u)
+  assert.match(combinedDocument, /descr="Wiki chart"/u)
+  assert.match(combinedDocument, /descr="Angle chart"/u)
+  const combinedLinks = strFromU8(combinedWord['word/_rels/document.xml.rels'])
+  assert.match(combinedLinks, /example\.invalid\/docwen-first/u)
+  assert.match(combinedLinks, /example\.invalid\/docwen-second/u)
+  const combinedNotes = strFromU8(combinedWord['word/footnotes.xml'])
+  assert.match(combinedNotes, /First reply note\./u)
+  assert.match(combinedNotes, /Second reply note\./u)
+  console.log('Combined Word kept each reply’s own links and footnotes, and ended the first code block before the next reply.')
+
+  const combinedImport = new FormData()
+  const combinedFilename = 'combined-replies.docx'
+  combinedImport.set('file0', new File([combinedBytes], combinedFilename, { type: docxMedia }), 'file0')
+  combinedImport.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'convert.docx.to_markdown',
+    sources: [{ kind: 'upload', field: 'file0', name: combinedFilename }],
+    options: { markdown_extensions: { output: { extended_headings: true } } },
+  }))
+  const importedCombined = await (await checked(await request(uri('run', { sessionId: combinedSessionId }, true), {
+    method: 'POST', body: combinedImport,
+  }))).json()
+  const combinedResult = { sessionId: combinedSessionId, resultId: importedCombined.id }
+  const combinedSections = await (await checked(await request(uri('sections', combinedResult)))).json()
+  const firstSection = combinedSections.find(section => section.title?.includes('First combined reply'))
+  const secondSection = combinedSections.find(section => section.title?.includes('Second combined reply'))
+  assert.ok(firstSection && secondSection)
+  assert.match(secondSection.markdown, /^#{7}[ \t]+.*Second combined reply/u)
+  const firstDraft = firstSection.draftMarkdown ?? firstSection.markdown
+  const secondDraft = secondSection.draftMarkdown ?? secondSection.markdown
+  assert.match(firstDraft, /First reply note\./u)
+  assert.doesNotMatch(firstDraft, /Second reply note\./u)
+  assert.match(secondDraft, /Second reply note\./u)
+  assert.doesNotMatch(secondDraft, /First reply note\./u)
+  const completeMarkdown = await (await checked(await request(uri('file', combinedResult)))).text()
+  assert.match(completeMarkdown, /First reply note\./u)
+  assert.match(completeMarkdown, /Second reply note\./u)
+  console.log('Draft sections kept their own footnotes, and the saved Markdown retained both definitions.')
+
+  const authored = [
+    '# 1. Scope', '', 'Read [the report][target] for this note.[^1]', '',
+    '# 2. Findings', '', 'These details have no link.', '',
+    '[^1]: Scope note first paragraph.', '', '  Scope note continuation with [the source][target].', '',
+    '[target]: https://example.invalid/report',
+  ].join('\n')
+  const numbering = new FormData()
+  numbering.set('file0', new File([authored], 'reference-link.md', { type: 'text/markdown' }), 'file0')
+  numbering.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'transform.markdown.heading_numbering',
+    sources: [{ kind: 'upload', field: 'file0', name: 'reference-link.md' }],
+    options: { remove_numbering: true, add_numbering: false },
+  }))
+  const numbered = await (await checked(await request(uri('run', { sessionId: combinedSessionId }, true), {
+    method: 'POST', body: numbering,
+  }))).json()
+  const numberedSections = await (await checked(await request(uri('sections', {
+    sessionId: combinedSessionId, resultId: numbered.id,
+  })))).json()
+  const scope = numberedSections.find(section => section.title?.includes('Scope'))
+  const findings = numberedSections.find(section => section.title?.includes('Findings'))
+  assert.ok(scope && findings)
+  assert.match(scope.draftMarkdown ?? scope.markdown, /\[the report\]\[target\][\s\S]*\[target\]: https:\/\/example\.invalid\/report/u)
+  assert.match(scope.draftMarkdown ?? scope.markdown, /Scope note continuation with \[the source\]\[target\]/u)
+  assert.doesNotMatch(findings.draftMarkdown ?? findings.markdown, /example\.invalid\/report|Scope note continuation/u)
+  console.log('A selected section kept its reference-style link after changing Markdown heading numbering.')
+  const missingImageForm = new FormData()
+  missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')
+  missingImageForm.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'convert.markdown_source.to_docx', sources: [{ kind: 'upload', field: 'file0', name: 'with-image.md' }],
+  }))
+  const missingImage = await request(uri('run', {}, true), { method: 'POST', body: missingImageForm })
+  assert.equal(missingImage.status, 422)
+  const missingImageIssue = await missingImage.json()
+  assert.equal(missingImageIssue.code, 'markdown_image_missing')
+  assert.doesNotMatch(missingImageIssue.error, /selected-image\.png/u)
+
   const importForm = new FormData()
-  importForm.set('file0', new File([docx], 'historic-reply.docx', { type: docxMedia }))
+  importForm.set('file0', new File([docx], 'historic-reply.docx', { type: docxMedia }), 'file0')
   importForm.set('intent', JSON.stringify({
-    action: 'process', capabilityId: 'convert.docx.to_markdown', sources: [{ kind: 'upload', field: 'file0' }],
+    action: 'process', capabilityId: 'convert.docx.to_markdown', sources: [{ kind: 'upload', field: 'file0', name: 'historic-reply.docx' }],
     options: { preserve_resources: true, image_mode: 'file', image_link_style: 'markdown_embed', recognize_text: false },
   }))
   const imported = await (
@@ -442,6 +550,16 @@ async function verifyHost({
     assert.match(document, /<(?:[\w.-]+:)?commentReference(?=[\s/>])/u, 'A comment must be anchored in the delivered document.')
     assert.deepEqual(await readFile(docxPath), docx)
     console.log('validate.docx returned a Word comment for the unmatched parenthesis and preserved the original.')
+    const noRules = await request(uri('run'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...intent, options: {
+        enable_symbol_pairing: false, enable_symbol_correction: false,
+        enable_typos_rule: false, enable_sensitive_word: false,
+      } }),
+    })
+    assert.equal(noRules.status, 422)
+    assert.equal((await noRules.json()).code, 'proofread_no_rules_enabled')
   } else {
     console.log('This Core does not advertise runnable validate.docx.')
   }
@@ -452,12 +570,53 @@ async function verifyHost({
   })
   assert.equal(command.result.kind, 'success', command.result.text)
   assert.ok(JSON.parse(command.result.text).results.some((item) => item.id === imported.id))
+  // The workbench and engine already accept 64 inputs. Exercise the same boundary
+  // through the registered command, including real Core output and byte order.
+  const orderedSources = []
+  const pageBoxes = []
+  const originalPdfs = []
+  for (let index = 63; index >= 0; index--) {
+    const name = `ordered-${String(index).padStart(2, '0')}.pdf`
+    const bytes = twoPagePdf(index)
+    await writeFile(path.join(workspace, name), bytes)
+    originalPdfs.push({ name, bytes })
+    orderedSources.push({ kind: 'workspace', path: name })
+    pageBoxes.push([0, 0, 300 + index, 400 + index], [0, 0, 500 + index, 600 + index])
+  }
+  const mergeCommand = await rpc('commands/execute', {
+    agentId: sessionId,
+    line: '/docwen run ' + JSON.stringify({ action: 'process', capabilityId: 'merge.pdf.documents',
+      sources: orderedSources, options: {} }),
+    submittedAttachments: [],
+  })
+  assert.equal(mergeCommand.result.kind, 'success', mergeCommand.result.text)
+  const mergedResults = await (await checked(await request(uri('list')))).json()
+  const mergedResult = mergedResults.results.find(item => mergeCommand.result.text.includes(item.id))
+  assert.ok(mergedResult, 'The registered command must save its actual 64-input result.')
+  const mergedPdf = Buffer.from(await (await checked(await request(uri('file', { resultId: mergedResult.id })))).arrayBuffer())
+  assert.equal(mergedPdf.subarray(0, 5).toString(), '%PDF-')
+  const actualBoxes = [...mergedPdf.toString('latin1').matchAll(/\/MediaBox\s*\[([^\]]+)\]/gu)]
+    .map(match => match[1].trim().split(/\s+/u).map(Number))
+  assert.deepEqual(actualBoxes, pageBoxes, 'All 128 pages retain the explicit input order.')
+  for (const { name, bytes } of originalPdfs) assert.deepEqual(await readFile(path.join(workspace, name)), bytes)
+  const tooMany = await rpc('commands/execute', {
+    agentId: sessionId,
+    line: '/docwen run ' + JSON.stringify({ action: 'process', capabilityId: 'merge.pdf.documents',
+      sources: [...orderedSources, orderedSources[0]], options: {} }),
+    submittedAttachments: [],
+  })
+  assert.equal(tooMany.result.kind, 'error')
+  assert.match(tooMany.result.text, /between 1 and 64 items/u)
+  assert.deepEqual((await (await checked(await request(uri('list')))).json()).results.map(item => item.id),
+    mergedResults.results.map(item => item.id), 'Rejected overflow must not create a result.')
+  console.log('The registered command merged 64 real PDFs into 128 ordered pages and rejected a 65th input without changing sources.')
   const fork = await rpc('session/fork', { request: { sessionId } })
   assert.notEqual(fork.sessionId, sessionId)
   const forkPreview = await (
     await checked(await request(uri('preview', { sessionId: fork.sessionId, messageId })))
   ).json()
   assert.match(forkPreview.markdown, /historic reply/u)
+  assert.equal(forkPreview.imageCount, 2)
   await cancelPendingUpload(request, uri)
   const other = await rpc('session/create', { request: { cwd: workspace } })
   assert.notEqual(other.sessionId, sessionId)
@@ -471,13 +630,37 @@ async function verifyHost({
   const inputPdf = twoPagePdf()
   const inputPdfPath = path.join(workspace, 'two-pages.pdf')
   await writeFile(inputPdfPath, inputPdf)
+  const rejectedSplit = await request(uri('run'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'process', capabilityId: 'split.pdf.partition',
+      sources: [{ kind: 'workspace', path: 'two-pages.pdf' }], options: { pages: [1, 2] },
+    }),
+  })
+  assert.equal(rejectedSplit.status, 422)
+  assert.equal((await rejectedSplit.json()).code, 'pdf_split_invalid_pages')
   const split = await (await checked(await request('/api/docwen-smoke-tool?case=split', { method: 'POST' }))).json()
   assert.equal(split.successful, true)
   assert.equal(split.deliveries.length, 1)
   const [delivery] = split.deliveries
   assert.equal(delivery.turn, 3)
   assert.equal(delivery.count, 2)
+  await writeFile(path.join(workspace, 'two-tables.md'), [
+    '# Tables', '', '| Key | Value |', '| --- | --- |', '| first | one |', '', 'Separate tables', '',
+    '| Key | Value |', '| --- | --- |', '| second | two |', '',
+  ].join('\n'))
+  const tables = await (await checked(await request('/api/docwen-smoke-tool?case=tables', { method: 'POST' }))).json()
+  assert.equal(tables.successful, true)
+  assert.equal(tables.deliveries.length, 1)
+  assert.equal(tables.deliveries[0].count, 2, 'Model delivery includes both independent CSV tables.')
   const { results } = await (await checked(await request(uri('list')))).json()
+  const tableResult = results.find(item => item.files.length === 2 && item.files.every(file => file.media === 'text/csv'))
+  assert.ok(tableResult, 'the two CSV tables remain in Saved Results')
+  assert.deepEqual(tables.deliveries[0].files, tableResult.entries.map(entry => {
+    const file = tableResult.files.find(item => item.id === entry.artifact_id)
+    return { name: path.posix.basename(file.path), sha256: file.sha256 }
+  }))
   const splitResult = results.find((item) => item.files.length === 2 && item.files.every((file) => file.media === 'application/pdf'))
   assert.ok(splitResult, 'the complete split remains in Saved Results')
   const splitFiles = splitResult.entries.map((entry) => splitResult.files.find((file) => file.id === entry.artifact_id))

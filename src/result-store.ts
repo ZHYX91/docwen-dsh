@@ -51,17 +51,31 @@ async function directory(parent: string, name: string, create: boolean): Promise
 export class ResultStore {
   private readonly indexes = new Map<string, ResultIndex>()
   private revision = 0
+  private readonly sessionRevisions = new Map<string, string>()
 
   constructor(readonly home: string) {}
 
-  private changed(root: string) {
+  private changed(root: string, session: string) {
     this.revision++
     this.indexes.delete(root)
+    this.sessionRevisions.delete(session)
+    this.sessionRevisions.set(session, randomUUID())
+    const oldest = this.sessionRevisions.keys().next().value
+    if (this.sessionRevisions.size > 256 && oldest !== undefined) this.sessionRevisions.delete(oldest)
   }
+  forgetRevision(session: string) { this.sessionRevisions.delete(session) }
   async root(session: string, create = false): Promise<string> {
     if (!sessionKey.test(session)) throw new Error('Invalid session identity.')
     if (create) await mkdir(this.home, { recursive: true, mode: 0o700 })
     return directory(await directory(await realpath(this.home), 'docwen-dsh', create), hash(session), create)
+  }
+  async resultRevision(session: string): Promise<string> {
+    try {
+      return hash((await directoryGeneration(await this.root(session))) + '|' + (this.sessionRevisions.get(session) ?? ''))
+    } catch (error) {
+      if (absent(error)) return ''
+      throw error
+    }
   }
   async staging(session: string) {
     return mkdtemp(path.join(await this.root(session, true), '.staging-'))
@@ -81,7 +95,7 @@ export class ResultStore {
     await writeFile(path.join(from, 'result.json'), JSON.stringify(result), { flag: 'wx', mode: 0o600 })
     signal.throwIfAborted()
     await rename(from, path.join(root, result.id))
-    this.changed(root)
+    this.changed(root, session)
   }
   async get(session: string, id: string) {
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')
@@ -161,11 +175,11 @@ export class ResultStore {
     const last = candidates[scanned - 1]
     return { results, next: last && scanned < candidates.length ? `${last.time}:${last.id}` : undefined }
   }
-  async read(session: string, id: string, artifact: string, signal: AbortSignal) {
+  async read(session: string, id: string, artifact: string, signal: AbortSignal, inputLimit?: number) {
     const { result, files } = await this.get(session, id)
     const file = result.files.find((f) => f.id === artifact)
     if (!file) throw new Error('The selected artifact does not belong to this result.')
-    return { file, bytes: await readResultFile(files, file, signal) }
+    return { file, bytes: await readResultFile(files, file, signal, inputLimit) }
   }
   async remove(session: string, id: string) {
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')
@@ -173,7 +187,7 @@ export class ResultStore {
     const source = path.join(root, id)
     const trash = path.join(root, '.deleted-' + randomUUID())
     await rename(source, trash)
-    this.changed(root)
+    this.changed(root, session)
     await rm(trash, { recursive: true, force: true })
   }
 }

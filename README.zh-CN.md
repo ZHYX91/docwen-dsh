@@ -2,77 +2,71 @@
 
 [English](README.md)
 
-在 Harness Web 中将历史回复导出为 Word，把文档的指定章节放入对话草稿，或用本机 DocWen 处理文件。处理完成后，可以回到同一会话下载文件。
+在 Harness Web 中把已完成的回复导出为 Word，从文档中选一段加入草稿，或转换、校对、合并文件。处理完成后，可以回到会话里的 **DocWen** 面板下载文件。
 
-## 安装
+## 安装并检查连接
 
-DSH 安装插件时会调用 `pnpm`，请将其加入宿主的 PATH。此 DSH 版本的源码锁定 `pnpm@11.28.5`。
+1. 在运行 Harness 的电脑上安装 [DocWen 0.24.2](https://github.com/ZHYX91/docwen/releases/tag/0.24.2)，并准备 DeepSeek Harness Web 0.2.3-alpha.3。装插件时，运行 Harness 的终端需要能找到 `pnpm`。已验收的版本是 `11.28.5`。
+2. 从 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 下载对应版本的 `zhyx91-docwen-dsh-0.2.0.tgz` 和 `SHA256SUMS`，核对下载文件的校验值。如果发布页还没有这一版，可以[从源码构建安装包](#从源码构建和验证)。
+3. 在下载目录打开终端，安装插件并启动 Harness Web。
 
-DocWen DSH `0.1.1` 支持 DeepSeek Harness Web `0.2.3-alpha.2` 和 `0.2.3-alpha.3`，需搭配本地 DocWen Machine v2 CLI。Harness 宿主与 DocWen 进程须使用同一套本机文件系统。将 CLI 加入宿主的 PATH，或在启动 Harness 前把 `DOCWEN_DSH_EXECUTABLE` 设为可执行文件的绝对路径。通过源码安装的 CLI 通常叫 `docwen`。
+   ```sh
+   dsh plugin --profile web add ./zhyx91-docwen-dsh-0.2.0.tgz
+   dsh web
+   ```
 
-从 [GitHub 发布页](https://github.com/ZHYX91/docwen-dsh/releases) 的 `0.1.1` 公开预览条目下载 `zhyx91-docwen-dsh-0.1.1.tgz` 和 `SHA256SUMS`，并核对摘要。此条目出现前，可以[从源码构建归档](#从源码构建和验证)，或安装已审查的固定提交。此前的 `0.1.0` 归档仅支持 Harness Web `0.2.3-alpha.2`。建议使用 DocWen `0.24.1` 或更新版本，以取得更新后的 PDF 版面处理和分发许可说明。
+4. 打开会话和右侧的 **DocWen** 面板。看到 **DocWen 已连接。** 就可以开始使用。如果检查失败，按面板上的提示操作，再点 **重新检查**。
 
-在下载归档的目录中运行：
+### 连接检查失败时
 
-```sh
-dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz
-dsh web
-```
+- **找不到 DocWen。** 确认运行 Harness 的电脑已安装 DocWen，并让 Harness 能在 PATH 中找到 Windows 上的 `DocWenCLI.exe` 或 Linux 上的 `DocWenCLI`。如果程序在其他位置，或者从源码装出的命令叫 `docwen`，请在启动 Harness 前将 `DOCWEN_DSH_EXECUTABLE` 设为程序的完整路径。确认运行 Harness 的账号有权打开该程序。改好后重新启动 Harness。
+- **当前 DocWen 版本无法连接。** 安装上面列出的 DocWen 版本，再点 **重新检查**。
+- **Harness 没有权限运行 DocWen。** 确认运行 Harness 的账号有权打开 DocWen 程序，再点 **重新检查**。
+- **DocWen 未能启动或响应。** 在运行 Harness 的电脑上尝试打开 DocWen，再点 **重新检查**。
 
-Windows 的默认程序名是 `DocWenCLI.exe`，其他系统是 `DocWenCLI`。在 Harness 中运行 `/docwen capabilities`，即可查看这台电脑能执行哪些操作。
+请把 DocWen 安装在运行 Harness 的环境里，并确保它能访问要处理的文件。
 
-## 第一次把回复导出为 Word
+## 导出第一份 Word
 
-1. 打开一条已完成的助手回复，选择 **导出 Word…**。展开 **源 Markdown 和引用图片** 可以查看要导出的正文和图片。推理内容、工具调用和未完成的回复不会导出。
-2. 按需选择模板和校对规则，再选择 **导出 Word**。回复中引用的会话图片和工作区位图会嵌入文档。如果缺图，先按提示补上图片，再重新导出。
-3. 出现 **已完成** 后，点击旁边的文件名下载 Word。关闭窗口后，仍可在这条会话的 **DocWen** 面板中找到 **已保存的结果**；无需重新向模型提问。
+1. 在一条已完成回复下方点 **导出 Word…**。如果想先看看原文，可以展开 **预览回复**。
+2. 点 **导出 Word**。需要换模板或调整校对规则时，先展开 **更多选项**。
+3. 看到 **已完成** 后，点文件名下载。关闭窗口后，也可以回到当前会话的 **DocWen** 面板，在 **已保存的结果** 中找到文件。
 
-## 合编回复或导入文档
+要合编多条回复，在每条回复的导出窗口勾选 **加入 DocWen 会话面板的合编列表**。到面板中排好顺序，再点 **合编并导出 Word**。标题等文档属性取自排在第一位的回复。如果几条回复有同名标题，合编后指向这些标题的链接可能只显示为文字。需要保留这些跳转时，可逐条导出。
 
-- 要把多条回复合成一份 Word，逐条打开导出窗口，勾选 **加入 DocWen 会话面板的合编列表**，然后到 **DocWen** 面板排序并导出。
-- 要将 Word 导入为 Markdown，在面板中选择本机、工作区、会话附件或已有结果中的 DOCX。选择 **下载完整结果（ZIP）**，解压后 Markdown 才能按原相对路径找到图片。也可以预览一个章节，选择 **将所选章节加入草稿**。这只会把该章节的 Markdown 文本加入草稿。导出的图片文件在 ZIP 里。导入文件不会自动把正文发送给模型；何时发送草稿由你决定。
-- 在 **已保存的结果** 中可以单独下载文件、下载整组结果或移除结果。
+## 从文档选段或处理文件
 
-若 Core 提供这些选项，工作台导入 Word 时会预选单独保存图片文件和标准 Markdown 图片链接，两项均可在导入前调整。
+- **从文档选段。** 在 DocWen 面板点 **从文档选段**。如果是新文档，添加 Word 文件，选择 **Word → Markdown**，再点 **开始处理**。如果文档已转成 Markdown，可以直接在 **已保存的结果** 中打开。点 **打开结果**，选好 **章节**，再点 **将所选章节加入草稿**。是否发送，由你在草稿中决定。草稿会保留章节文字和它引用的脚注。如需一起发送图片，点 **下载完整结果（ZIP）**，再把解压出的图片添加到消息里。
+- **转换或处理文件。** 点 **转换或处理文件**。可以添加本机文件、当前项目的文件、会话附件或之前保存的结果。给会话添加新附件后，点 **刷新附件** 更新列表。先选文件，再选适用的操作。想修改默认设置时，展开 **更多选项**。
+- **下载结果。** 如果 Markdown 结果包含附属文件，可以在 **已保存的结果** 中直接点 **下载完整结果（ZIP）**，解压即可保留原有文件结构。其他结果仍可直接下载单个文件，也可以打开结果后下载完整 ZIP。
 
-## 文件处理
+一次选多个文件做单文件操作时，DocWen 会逐个处理。某个文件失败后，已完成的文件仍可下载。点 **重试失败项** 可以只重试失败的文件。如果连接故障使批次暂停，先点 **重新检查**，再点 **继续处理未完成项**。如果结果未确认，请先在面板点 **核对并重试未完成项**，或在导出窗口点 **核对并重试此任务**，再开始新任务。DocWen 会先查找原任务的结果，需要重试时也会沿用原任务。合并文件前，按最终需要的顺序排好输入文件。
 
-先选择文件，面板再按本机 DocWen 公布的能力展示匹配操作。模板、编号方案、优化方式和参数均来自本机 Core。
+具体可用操作取决于你安装的 DocWen，常见操作包括 Word 和表格转换、校对、识别文字，以及合并或拆分 PDF。混合 PDF、OFD 和 XPS 时，需要当前 DocWen 支持所选格式。面板会显示适合这些文件的操作。
 
-| 类型 | 可用功能举例 |
-|---|---|
-| 转换与提取 | Word、表格转 Markdown，Markdown 转 Word 或表格，Markdown 表格或工作表转 CSV，HTML／ENEX 导入，版式文档或 TIFF 内容提取 |
-| 校对与编号 | Markdown 校对报告、标题编号；Core 公布 `validate.docx` 时，也可生成保留已有批注的 Word 校对副本 |
-| 渲染、OCR 与优化 | PDF 转页图、支持格式的 OCR、Core 实际提供的公文等专项转换 |
-| 合并与拆分 | 按序合并 PDF、合并表格、多图合成 TIFF，以及 PDF 逐页或按指定页拆分 |
+面板关闭或调整宽度后，没填完的选项会留在当前会话。请先改正提示有误的输入，再执行操作。可选数值清空后会使用默认值。点 **刷新** 后，如果原模板或选定值已不可用，请重新选择，或选择 **使用 DocWen 默认设置**。如果 DocWen 已不再提供某个选项，请点 **清除不可用选项**，再用其余设置继续。
 
-对单输入操作，多选文件会排成批次。一项失败时保留已完成的结果，可以从当前面板仅重试失败项。合并操作只派发一个任务，输入顺序以列表为准。混合 PDF、OFD 和 XPS 时，优先采用 Core 公布的直接合并路线；若需分步，必须为每种非 PDF 输入找到可用的转 PDF 能力，并具备最终合并能力。可用路线以本机的 `/docwen capabilities` 为准。任一前置步骤失败或取消都会停止，临时 PDF 不会进入用户结果。
+## 文件限制与保存位置
 
-## 无模型命令和模型工具
+每项任务最多接收 64 个输入文件，包括插件根据 Markdown 引用自动加入的图片。单个输入文件最多 32 MiB，合计最多 96 MiB。单个输出文件和整组输出结果均以 96 MiB 为上限。再次处理已保存的结果时，单个输入文件仍以 32 MiB 为上限。预览最多 2 MiB。较长的回复仍可导出。合并后的回复正文和引用图片共用上述输入限制。已保存文件太大，无法预览时，可以下载完整文件。每个会话可以同时处理一个任务，整台 Harness 电脑最多同时处理四个。每项任务最多运行五分钟。
 
-`/docwen` 是直接执行的 Harness 命令，无需发起模型对话。例如：
+重启浏览器后，需要重新选择尚未上传的本机文件。关闭活动会话或卸载插件会取消正在处理的任务。如果 DocWen 还在停止，请等它停下后再开始新任务。处理完成的文件可以回到面板下载，直到你删除结果。
+
+## 命令与模型工具
+
+Harness 命令 `/docwen` 可以直接运行。可以试用 `/docwen help`、`/docwen capabilities`、`/docwen results` 或 `/docwen export MESSAGE_ID`。用命令校对 Word 时，可在 `/docwen process validate.docx` 命令中附上文件。模型工具 `docwen` 可以查询可用操作、处理文件和引用已有结果。对话中交付的成品也能在 **已保存的结果** 中找到。
+
+要用命令停止任务，先在同一会话中运行 `/docwen status`，查看当前任务的 ID，再运行 `/docwen cancel TASK_ID`。
+
+按指定顺序合并两个 PDF 的命令示例：
 
 ```text
-/docwen help
-/docwen capabilities
-/docwen capabilities validate.markdown
-/docwen results
-/docwen export MESSAGE_ID
-/docwen process validate.docx
 /docwen run {"action":"process","capabilityId":"merge.pdf.documents","sources":[{"kind":"workspace","path":"first.pdf"},{"kind":"workspace","path":"second.pdf"}],"options":{}}
 ```
 
-用 `/docwen process` 时，在同一条命令中附上输入文件。模型使用独立的 `docwen` 工具，可查询操作、处理指定的文件，并按 ID 复用已保存的产物。在开放的模型轮次里，成功调用可通过 Harness 原生交付主文件。拆分 PDF 时，各个独立 PDF 会按顺序交付。所有入口的完整结果都能在会话面板中取得；如果 Markdown 带有图片链接，请下载整组 ZIP。
-
-## 限额与结果保留
-
-每个会话同时运行一个文档任务，整个宿主最多四个，每项限时五分钟。一次最多选择 64 个文件，单文件上限 32 MiB，输入合计 96 MiB。源文件和历史回复预览上限 2 MiB。排序、取消和失败项重试作用于当前批次。重启浏览器后，本机文件需重新选择。关闭活动会话或卸载插件会取消进行中的任务。成品分批列出，并一直保存在 `DSH_HOME`（默认 `~/.dsh`）下的 `docwen-dsh` 目录，直到用户移除。无法确认子进程退出时，会话继续保留占用，私有暂存也会保留，直至确认原进程已退出。
-
-工作区文件通过 Harness 文件服务读取，并核对解析后的工作区归属。会话附件通过宿主提供的引用读取。插件在保存和交付时核对文件身份、大小和 SHA-256。多文件结果保留 Bundle 的逻辑路径，下载 ZIP 后可以继续使用相对图片链接。
-
 ## 从源码构建和验证
 
-使用宿主支持的 Node 版本（`^24.22.3 || >=26.13.1`），在插件源码目录运行：
+在源码目录使用 Node `^24.22.3 || >=26.13.1`。
 
 ```sh
 npm ci
@@ -81,8 +75,6 @@ npm test
 npm pack
 ```
 
-生成的 `zhyx91-docwen-dsh-0.1.1.tgz` 归档包含宿主端、浏览器端及依赖许可说明。使用 `dsh plugin --profile web add ./zhyx91-docwen-dsh-0.1.1.tgz` 安装这个源码预览包，再运行 `dsh web`。也可用 `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` 安装已审查的固定提交；仅将 DSH 提示的该项构建许可加入这个 profile 的 `pnpm-workspace.yaml`。
+按安装步骤安装生成的 `zhyx91-docwen-dsh-0.2.0.tgz`。也可以用 `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` 安装已经审查的固定提交，并在对应 profile 的 `pnpm-workspace.yaml` 中允许 Harness 提示的那一项构建许可。
 
-执行 `npm ci` 后，把 `DSH_BIN` 设为已安装的 `@deepseek-ai/dsh/lib/bin.js`，把 `DOCWEN_DSH_EXECUTABLE` 设为 Core CLI 的绝对路径，运行 `node scripts/host-smoke.mjs`。脚本会打包插件，在临时 Web profile 中安装，验证两种图片来源、成稿与反向下载、会话分支与隔离、取消、无模型命令和原生工具交付。测试夹具向宿主提交历史轮次，验收无需在线模型账号。
-
-浏览器验收需在测试环境安装 Playwright 及匹配的 Chromium，再执行 `node scripts/browser-smoke.mjs`。CI 工作流中列有宿主、Core、浏览器和运行环境的具体版本及准备步骤。
+实装测试需将 `DSH_BIN` 设为测试环境中 `@deepseek-ai/dsh/lib/bin.js` 的路径，将 `DOCWEN_DSH_EXECUTABLE` 设为 DocWen CLI 的完整路径，再运行 `node scripts/host-smoke.mjs`。浏览器测试需要 Playwright 和匹配的 Chromium，再运行 `node scripts/browser-smoke.mjs`。[CI 工作流](.github/workflows/ci.yml)记录宿主、浏览器的版本和 DocWen 发行包校验方式。两项测试都使用临时配置和准备好的会话样本。

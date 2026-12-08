@@ -1,3 +1,4 @@
+import { DocWenIssue, permissionDenied } from './issues.js'
 import type { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -44,9 +45,9 @@ export interface ManagedProcess {
   waitForExit(signal?: AbortSignal): Promise<boolean>
 }
 
-export class UnconfirmedExit extends Error {
+export class UnconfirmedExit extends DocWenIssue {
   constructor(private readonly child: ManagedProcess) {
-    super('DocWen process cleanup could not be confirmed.')
+    super('process_exit_unconfirmed')
   }
 
   async confirm(): Promise<boolean> {
@@ -105,6 +106,7 @@ function write(stream: Writable, message: Json): void {
 }
 
 interface Session {
+  version?: string
   call(method: string, params: Json): Promise<Json>
   next(): Promise<Json>
   accepted(id: string): void
@@ -114,13 +116,21 @@ async function withMachine<T>(
   child: ManagedProcess, signal: AbortSignal, work: (session: Session) => Promise<T>,
 ): Promise<T> {
   const { stdin: input, stdout: output } = child
-  const done = child.done.catch(() => ({ exitCode: null }))
   let task: string | undefined
   let failed = true
+  let initialized = false
   // Interrupt a pending frame read even if a broken child never closes its pipes.
   let interrupt!: (error: unknown) => void
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject })
   void interrupted.catch(() => {})
+  let launchDenied: DocWenIssue | undefined
+  const done = child.done.catch(error => {
+    if (permissionDenied(error)) {
+      launchDenied = new DocWenIssue('docwen_permission_denied')
+      interrupt(launchDenied)
+    }
+    return { exitCode: null }
+  })
   const abort = () => {
     if (task && input) {
       try { write(input, { id: 'cancel', method: 'task/cancel', params: { task_id: task } }) } catch { /* close below */ }
@@ -155,6 +165,7 @@ async function withMachine<T>(
       if (response.error) {
         const err = object(response.error)
         const detail = objectOrEmpty(objectOrEmpty(err.data).task_error)
+        if (detail.code === 'proofread_no_rules_enabled') throw new DocWenIssue('proofread_no_rules_enabled')
         const code = typeof detail.code === 'string' ? ` (${detail.code})` : ''
         throw new Error(`${method}${code}: ${text(err.message)}`)
       }
@@ -162,18 +173,27 @@ async function withMachine<T>(
     }
     const hello = await call('initialize', {
       protocol: { name: 'docwen.machine', major: 2, minor: 0 },
-      client: { name: 'DocWen DSH', version: '0.1.0' },
+      client: { name: 'DocWen DSH', version: '0.2.0' },
       features: { progress: true, cancellation: true },
     })
     const protocol = object(hello.protocol)
     if (protocol.name !== 'docwen.machine' || protocol.major !== 2 || protocol.minor !== 0 ||
         object(hello.server).name !== 'DocWen' || hello.artifact_bundle_schema !== 'docwen.artifact_bundle.v3') {
-      throw new Error('DocWen Machine v2 and Artifact Bundle v3 are required.')
+      throw new DocWenIssue('docwen_incompatible', 'DocWen Machine v2 and Artifact Bundle v3 are required.')
     }
-    const result = await work({ call, next, accepted: id => { task = id } })
+    initialized = true
+    const version = object(hello.server).version
+    const result = await work({ call, next, accepted: id => { task = id },
+      version: typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]{1,24})?$/u.test(version) ? version : undefined })
     signal.throwIfAborted()
     failed = false
     return result
+  } catch (error) {
+    signal.throwIfAborted()
+    if (initialized || error instanceof DocWenIssue) throw error
+    const issue = new DocWenIssue('docwen_unavailable')
+    issue.cause = error
+    throw issue
   } finally {
     signal.removeEventListener('abort', abort)
     try {
@@ -184,6 +204,7 @@ async function withMachine<T>(
         child.waitForExit(AbortSignal.timeout(6000)).catch(() => false), delay(6000, false, { ref: false }),
       ])
       if (!stopped) throw new UnconfirmedExit(child)
+      if (launchDenied && !signal.aborted) throw launchDenied
       if (!failed && (exit ?? await Promise.race([done, delay(500, null, { ref: false })]))?.exitCode !== 0) {
         throw new Error('DocWen did not exit cleanly.')
       }
@@ -200,6 +221,7 @@ function objectOrEmpty(value: unknown): Json {
 }
 
 export interface MachineCatalog {
+  version?: string
   capabilities: Json[]
   templates: Json[]
   numberingSchemes: Json[]
@@ -210,9 +232,16 @@ async function resources(session: Session, kind: string): Promise<Json[]> {
   return objects((await session.call('resource/list', { kind })).resources)
 }
 
+async function documentCapabilities(session: Session): Promise<Json[]> {
+  const result = await session.call('capability/list', {})
+  // The structured route requires DocWen interchange formats that Harness cannot admit as inputs.
+  return objects(result.capabilities).filter(capability => capability.capability_id !== 'convert.markdown.to_docx')
+}
+
 export async function discoverMachine(child: ManagedProcess, signal: AbortSignal): Promise<MachineCatalog> {
   return withMachine(child, signal, async session => ({
-    capabilities: objects((await session.call('capability/list', {})).capabilities),
+    ...(session.version ? { version: session.version } : {}),
+    capabilities: await documentCapabilities(session),
     templates: await resources(session, 'templates'),
     numberingSchemes: await resources(session, 'numbering-schemes'),
     optimizations: await resources(session, 'optimizations'),
@@ -224,10 +253,9 @@ export async function runMachine(
   signal: AbortSignal, onProgress?: (percent: number) => void,
 ): Promise<{ taskId: string; bundle: Json; diagnostics: Json[] }> {
   return withMachine(child, signal, async session => {
-    const discovery = await session.call('capability/list', {})
-    const capability = objects(discovery.capabilities).find(item => item.capability_id === capabilityId)
+    const capability = (await documentCapabilities(session)).find(item => item.capability_id === capabilityId)
     if (capability?.availability !== 'available' && capability?.availability !== 'limited') {
-      throw new Error(`DocWen cannot run ${capabilityId} in this installation.`)
+      throw new DocWenIssue('unsupported_operation', 'DocWen cannot run this operation in this installation.')
     }
     const properties = object(object(capability.options_schema).properties)
     const options = { ...requested }
@@ -237,16 +265,18 @@ export async function runMachine(
       if (template) options.template_name = text(template.id)
     }
     for (const key of Object.keys(options)) {
-      if (!Object.hasOwn(properties, key)) throw new Error(`The installed DocWen does not support ${key} for this operation.`)
+      if (!Object.hasOwn(properties, key)) throw new DocWenIssue('unsupported_operation', 'The installed DocWen does not support one of the selected options.')
     }
     const plan = await session.call('task/plan', {
       capability_id: capabilityId, inputs, options,
       output: { staging_root: { kind: 'local_path', path: staging }, staging_policy: 'require_empty' },
     })
+    const planId = plan.plan_id
+    if (typeof planId !== 'string' || !planId || plan.capability_id !== capabilityId) throw new DocWenIssue('docwen_incompatible')
     if (plan.requires_confirmation === true) throw new Error('This DocWen plan requires explicit confirmation.')
-    const accepted = await session.call('task/execute', { plan_id: text(plan.plan_id) })
-    if (accepted.state !== 'accepted') throw new Error('DocWen rejected the task.')
-    const taskId = text(accepted.task_id)
+    const accepted = await session.call('task/execute', { plan_id: planId })
+    const taskId = accepted.task_id
+    if (accepted.state !== 'accepted' || typeof taskId !== 'string' || !taskId) throw new DocWenIssue('docwen_incompatible')
     session.accepted(taskId)
     let sequence = 0
     while (true) {
@@ -265,8 +295,14 @@ export async function runMachine(
         }
         continue
       }
-      if (message.method === 'task/cancelled') throw new Error('DocWen cancelled the task.')
-      if (message.method === 'task/failed') throw new Error(text(object(params.error).message))
+      if (message.method === 'task/cancelled') throw new DocWenIssue('request_cancelled')
+      if (message.method === 'task/failed') {
+        const error = object(params.error)
+        if (error.code === 'proofread_no_rules_enabled') throw new DocWenIssue('proofread_no_rules_enabled')
+        if (error.code === 'PDF-SPLIT-INVALID-INPUT') throw new DocWenIssue('pdf_split_invalid_pages')
+        if (error.code === 'PDF-SPLIT-UNSUPPORTED-SHARED-FIELDS') throw new DocWenIssue('pdf_split_shared_fields')
+        throw new Error(text(error.message))
+      }
       if (message.method !== 'task/completed') throw new Error('Unexpected DocWen task notification.')
       return { taskId, bundle: object(params.bundle), diagnostics: objects(params.diagnostics) }
     }

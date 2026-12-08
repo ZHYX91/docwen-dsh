@@ -8,6 +8,9 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
+  markdownImages,
+  isPortablePath,
+  isolateReplyMarkdown,
   MAX_DOCUMENT,
   MAX_RESULT,
   portablePath,
@@ -17,9 +20,15 @@ import {
   type Result,
 } from './documents.js'
 import {
+  attachmentName,
   completedReply,
   readWorkspaceFile,
+  workspaceIdentity,
+  relativeImagePath,
   replyImages,
+  selectAttachment,
+  visibleAttachments,
+  type AdmittedAttachment,
   type ImageStore,
   type WorkspaceFiles,
 } from './history.js'
@@ -32,8 +41,6 @@ import {
   PDF,
   bindImagePaths,
   withLayoutMerge,
-  visibleAttachments,
-  type Admitted,
   type Json,
   type Source,
 } from './inputs.js'
@@ -43,8 +50,6 @@ import {
   EXPORT,
   IMPORT,
   MARKDOWN,
-  object,
-  objects,
   runMachine,
   text,
   UnconfirmedExit,
@@ -53,7 +58,10 @@ import {
   type ManagedProcess,
 } from './machine.js'
 import { fileMedia } from './media.js'
+import { DocWenIssue, documentIssue, permissionDenied, type IssueCode } from './issues.js'
+import { isRelativeWorkspacePath, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
+import { markdownDownloadNotice } from './result-links.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
 
@@ -72,27 +80,27 @@ export interface TaskPorts {
   }
 }
 type Scope = NonNullable<Awaited<ReturnType<WorkspaceFiles['scopeOf']>>>
-type Upload = File | StagedUpload
-export type OpenInput = { intent: Json; uploads?: Map<string, Upload> }
+export type OpenInput = { intent: unknown; uploads?: Map<string, StagedUpload> }
 interface Operation {
   id: string
   progress: number
   control: AbortController
   done: Promise<Result>
 }
-export class Busy extends Error {}
-
-function attachmentName(item: Admitted): string {
-  const ref = item.attachment
-  if (typeof ref.name === 'string' && ref.name)
-    return portablePath(path.posix.basename(ref.name.replaceAll('\\', '/')))
-  const extension = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === ref.mediaType)
-  if (!extension) throw new Error('A selected attachment has no recognized filename or image type.')
-  return 'image-' + hash(text(ref.attachmentId)).slice(0, 12) + extension
+export class Busy extends DocWenIssue {
+  constructor(message?: string) { super('task_busy', message) }
 }
+
+function executableIssue(error: unknown, fallback: IssueCode) {
+  return new DocWenIssue(permissionDenied(error) ? 'docwen_permission_denied' : fallback)
+}
+
+const TASK_DEADLINE_MS = 5 * 60_000
+const MAX_CANCELLED_TASKS = 256
 
 export class DocumentTasks {
   private running = new Map<string, Operation>()
+  private cancelledTasks = new Map<string, number>()
   private awaitingExit = new Set<{ session: string; id: string; error: UnconfirmedExit; work?: string }>()
   private closing = new AbortController()
   private catalogs = new Map<string, { at: number; value: MachineCatalog }>()
@@ -107,33 +115,49 @@ export class DocumentTasks {
     signal.throwIfAborted()
     if (!sessionKey.test(id)) throw new Error('Invalid session identity.')
     const scope = await this.ports.workspaceFiles.scopeOf(id, signal)
-    if (!scope || scope.sessionId !== id) throw new Error('This conversation is unavailable.')
+    if (!scope || scope.sessionId !== id) throw new DocWenIssue('session_unavailable')
     return scope
   }
   private async events(id: string) {
     const session = await this.ports.sessionQuery.readSession(id)
-    if (!session) throw new Error('This conversation is unavailable.')
+    if (!session) throw new DocWenIssue('session_unavailable')
     return session.events
   }
   private async child(cwd: string, signal: AbortSignal) {
-    const bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
+    let bin: string
+    try {
+      bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      throw executableIssue(error, 'docwen_not_found')
+    }
     signal.throwIfAborted()
-    return this.ports.subprocess.spawn({
-      argv: [bin, 'serve', '--stdio'],
-      cwd,
-      graceMs: 3000,
-      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
-    })
+    try {
+      return this.ports.subprocess.spawn({
+        argv: [bin, 'serve', '--stdio'],
+        cwd,
+        graceMs: 3000,
+        stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      })
+    } catch (error) {
+      signal.throwIfAborted()
+      throw executableIssue(error, 'docwen_unavailable')
+    }
   }
   async catalog(id: string, caller: AbortSignal) {
     const control = new AbortController()
-    const signal = AbortSignal.any([caller, control.signal, this.closing.signal, AbortSignal.timeout(60_000)])
+    const deadline = AbortSignal.timeout(60_000)
+    const signal = AbortSignal.any([caller, control.signal, this.closing.signal, deadline])
     signal.throwIfAborted()
     if (this.probes.size >= 4) throw new Busy('DocWen is checking other installations. Try again shortly.')
     const probe = this.probeCatalog(id, signal)
     this.probes.set(probe, { session: id, control })
     try {
       return await probe
+    } catch (error) {
+      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
+        throw new DocWenIssue('docwen_connection_timeout')
+      throw error
     } finally {
       this.probes.delete(probe)
     }
@@ -154,8 +178,13 @@ export class DocumentTasks {
       return withLayoutMerge(value)
     } catch (error) {
       // A catalog probe has no private task staging to remove.
-      if (error instanceof UnconfirmedExit) this.awaitingExit.add({ session: id, id: randomUUID(), error })
-      throw error
+      if (error instanceof UnconfirmedExit) {
+        this.awaitingExit.add({ session: id, id: randomUUID(), error })
+        throw error
+      }
+      signal.throwIfAborted()
+      if (error instanceof DocWenIssue) throw error
+      throw new DocWenIssue('docwen_unavailable')
     }
   }
   private remember(id: string, value: MachineCatalog) {
@@ -167,26 +196,33 @@ export class DocumentTasks {
     await this.scope(id, signal)
     return this.store.list(id, signal, before)
   }
-  async preview(id: string, messageId: string, signal: AbortSignal) {
+  private async replyMarkdown(id: string, messageId: string, signal: AbortSignal) {
     await this.scope(id, signal)
-    const { markdown } = completedReply(await this.events(id), messageId)
-    if (Buffer.byteLength(markdown) > MAX_PREVIEW)
-      throw new Error('The reply exceeds the 2 MiB preview limit.')
-    return { markdown, images: imageTargets(markdown).map((image) => image.url) }
+    const events = await this.events(id)
+    signal.throwIfAborted()
+    return completedReply(events, messageId).markdown
+  }
+  async replyInfo(id: string, messageId: string, signal: AbortSignal) {
+    const markdown = await this.replyMarkdown(id, messageId, signal)
+    const label = markdown.trimStart().slice(0, 75).split(/\r?\n/, 1)[0] || messageId
+    return { label, previewAvailable: Buffer.byteLength(markdown) <= MAX_PREVIEW }
+  }
+  async preview(id: string, messageId: string, signal: AbortSignal) {
+    const markdown = await this.replyMarkdown(id, messageId, signal)
+    if (Buffer.byteLength(markdown) > MAX_PREVIEW) throw new DocWenIssue('reply_preview_too_large')
+    return { markdown, imageCount: imageTargets(markdown).length }
   }
   async attachments(id: string, signal: AbortSignal) {
     await this.scope(id, signal)
     return visibleAttachments(await this.events(id)).map((item) => {
-      const name = attachmentName(item)
+      const name = attachmentName(item.attachment)
+      const bytes = item.attachment.bytes
+      const media = typeof item.attachment.mediaType === 'string' ? item.attachment.mediaType : 'application/octet-stream'
       return {
         id: item.attachment.attachmentId,
         name,
-        mediaType: fileMedia(
-          name,
-          typeof item.attachment.mediaType === 'string'
-            ? item.attachment.mediaType
-            : 'application/octet-stream',
-        ),
+        bytes: typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined,
+        mediaType: item.type === 'image' ? media : fileMedia(name, 'application/octet-stream'),
       }
     })
   }
@@ -207,13 +243,24 @@ export class DocumentTasks {
     const task = this.running.get(id)
     return task ? { id: task.id, progress: task.progress } : null
   }
-  cancel(id: string, taskId: string) {
+  cancel(id: string, taskId: string, allowPendingUpload = false) {
+    if (!sessionKey.test(id) || !uuid.test(taskId)) return false
     const task = this.running.get(id)
-    if (!task || task.id !== taskId) return false
-    task.control.abort(new Error('The document task was cancelled.'))
+    const running = task?.id.toLowerCase() === taskId.toLowerCase()
+    if (!running && !allowPendingUpload) return false
+    if (running) task.control.abort(new DocWenIssue('request_cancelled'))
+    const now = Date.now()
+    for (const [key, expires] of this.cancelledTasks) {
+      if (expires <= now) this.cancelledTasks.delete(key)
+    }
+    const key = id + ':' + taskId.toLowerCase()
+    if (!this.cancelledTasks.has(key) && this.cancelledTasks.size >= MAX_CANCELLED_TASKS) return running
+    // The cancel request may reach the host before the run request starts.
+    this.cancelledTasks.set(key, now + TASK_DEADLINE_MS)
     return true
   }
   closeSession(id: string) {
+    this.store.forgetRevision(id)
     this.catalogs.delete(id)
     const reason = new Error('The conversation was closed.')
     this.running.get(id)?.control.abort(reason)
@@ -223,6 +270,7 @@ export class DocumentTasks {
   }
   async dispose() {
     this.closing.abort(new Error('The DocWen plugin was stopped.'))
+    this.cancelledTasks.clear()
     await Promise.allSettled([...this.running.values()].map((t) => t.done))
     await Promise.allSettled(this.probes.keys())
     await this.confirmExits()
@@ -233,28 +281,26 @@ export class DocumentTasks {
     const byId = new Map(result.files.map((file) => [file.id, file]))
     const primary = byId.get(result.primary)
     if (!primary) return []
-    const entries = result.entries?.map((entry) => byId.get(entry.artifact_id))
-    // A PDF split contains independent documents; a preferred entry is not
-    // the entire result. Keep resource groups and legacy indexes on their
-    // existing delivery path, with the full group available in the panel ZIP.
-    const selected =
-      entries && entries.length > 1 && entries.length === result.files.length &&
-      entries.every((file) => file?.kind === 'document' && file.media === PDF)
-        ? entries
-        : [primary]
+    const entries = result.entries
+      .filter(entry => entry.preferred || entry.role !== 'supplementary' || byId.get(entry.artifact_id)?.media === primary.media)
+      .map(entry => byId.get(entry.artifact_id))
+    // Core uses supplementary for both table peers and optional audit files.
+    // Same-format peers are outputs, while the panel retains the complete bundle.
+    const selected = !result.relations.length && entries.length ? entries : [primary]
+    const notice = markdownDownloadNotice(result)
     const delivered = []
     for (const file of selected) {
       if (!file) throw new Error('A saved result entry is missing.')
       await readResultFile(files, file, signal)
       delivered.push({
         path: await fileWithin(files, path.join(files, portablePath(file.path))),
-        description: result.label,
+        description: notice ? result.label + '. ' + notice : result.label,
       })
     }
     signal.throwIfAborted()
     return delivered
   }
-  run(id: string, intent: Json, signal: AbortSignal, admitted?: readonly Admitted[]) {
+  run(id: string, intent: unknown, signal: AbortSignal, admitted?: readonly AdmittedAttachment[]) {
     return this.submit(id, randomUUID(), signal, async () => ({ intent }), admitted)
   }
   async submit(
@@ -262,32 +308,44 @@ export class DocumentTasks {
     taskId: string,
     caller: AbortSignal,
     open: (signal: AbortSignal, stageUploads: () => Promise<string>) => Promise<OpenInput>,
-    admitted: readonly Admitted[] = [],
+    admitted: readonly AdmittedAttachment[] = [],
   ): Promise<Result> {
     if (!sessionKey.test(id) || !uuid.test(taskId)) throw new Error('Invalid document task identity.')
     if (this.awaitingExit.size) await this.confirmExits()
     caller.throwIfAborted()
     this.closing.signal.throwIfAborted()
+    if ((this.cancelledTasks.get(id + ':' + taskId.toLowerCase()) ?? 0) > Date.now()) throw new DocWenIssue('request_cancelled')
     const pending = this.pendingFor(id)
     if (pending) throw pending.error
     if (this.running.has(id)) throw new Busy('This conversation already has a running document task.')
     if (this.running.size + this.awaitingExit.size >= 4)
       throw new Busy('DocWen is busy. Try again after another task finishes.')
     const control = new AbortController()
+    const deadline = AbortSignal.timeout(TASK_DEADLINE_MS)
     const signal = AbortSignal.any([
       caller,
       this.closing.signal,
       control.signal,
-      AbortSignal.timeout(5 * 60_000),
+      deadline,
     ])
     const done = this.scope(id, signal).then(async (scope) => {
       if (await this.store.exists(id, taskId))
-        throw new Busy('This task already has a saved result. Reopen it from the session panel.')
+        throw new DocWenIssue('result_already_saved')
       let uploadRoot: Promise<string> | undefined
       try {
         const { intent, uploads } = await open(signal, () => uploadRoot ??= this.store.staging(id))
         signal.throwIfAborted()
-        return await this.execute(id, taskId, scope, intent, uploads ?? new Map(), admitted, signal, (n) => {
+        const request = parseTaskRequest(intent, uploads !== undefined)
+        if (uploads) {
+          const fields = request.action === 'process'
+            ? request.sources.flatMap(source => source.kind === 'upload' ? [source.field] : [])
+            : []
+          if (!fields.length || fields.length !== uploads.size || new Set(fields).size !== fields.length ||
+            fields.some(field => !uploads.has(field))) {
+            throw new DocWenIssue('invalid_request', 'Each uploaded file must match one file selection.')
+          }
+        }
+        return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, (n) => {
           const task = this.running.get(id)
           if (task) task.progress = Math.max(task.progress, Math.min(99, n))
         })
@@ -299,6 +357,10 @@ export class DocumentTasks {
     this.running.set(id, { id: taskId, progress: 0, control, done })
     try {
       return await done
+    } catch (error) {
+      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
+        throw new DocWenIssue('task_timeout')
+      throw error
     } finally {
       this.running.delete(id)
     }
@@ -307,26 +369,32 @@ export class DocumentTasks {
   private async loadSource(
     scope: Scope,
     desc: Json,
-    uploads: Map<string, Upload>,
-    admitted: readonly Admitted[],
+    uploads: Map<string, StagedUpload>,
+    admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     limit = MAX_DOCUMENT,
   ): Promise<Source> {
     signal.throwIfAborted()
+    const logicalPath = desc.logicalPath === undefined ? undefined : text(desc.logicalPath)
+    if (logicalPath !== undefined && !isPortablePath(logicalPath))
+      throw new DocWenIssue('invalid_request', 'Choose a portable logical path for the input.')
     let name: string, bytes: Uint8Array, media: string
+    let workspace: string | undefined
+    let stagingName: string | undefined
     if (desc.kind === 'workspace') {
       const locator = text(desc.path)
-      name = portablePath(path.posix.basename(locator.replaceAll('\\', '/')))
+      name = path.posix.basename(locator.replaceAll('\\', '/'))
       media = mediaFor(name)
-      bytes = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
+      const snapshot = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
+      bytes = snapshot.bytes
+      workspace = snapshot.identity
     } else if (desc.kind === 'upload') {
       const file = uploads.get(text(desc.field))
-      if (!file || file.size > limit)
-        throw new Error('The selected upload is missing or exceeds the file size limit.')
-      name = portablePath(file.name)
-      if (name.includes('/')) throw new Error('An uploaded filename must be a basename.')
+      if (!file) throw new DocWenIssue('file_not_found')
+      if (file.size > limit) throw new DocWenIssue('input_too_large')
+      name = text(desc.name)
       media = mediaFor(name)
-      bytes = file instanceof File ? new Uint8Array(await file.arrayBuffer()) : await readLimited(file.path, limit, signal)
+      bytes = await readLimited(file.path, limit, signal)
       if (bytes.byteLength !== file.size) throw new Error('The selected upload changed size.')
     } else if (desc.kind === 'result') {
       const result = await this.store.read(
@@ -334,15 +402,17 @@ export class DocumentTasks {
         text(desc.resultId),
         text(desc.artifactId),
         signal,
+        limit,
       )
       name = result.file.path
       media = result.file.media
       bytes = result.bytes
     } else if (desc.kind === 'attachment') {
-      const selected = admitted.find((item) => item.attachment.attachmentId === text(desc.attachmentId))
-      if (!selected) throw new Error('The selected attachment does not belong to this conversation.')
+      const selected = selectAttachment(
+        admitted, text(desc.attachmentId), desc.attachmentName === undefined ? undefined : text(desc.attachmentName),
+      )
       const ref = selected.attachment
-      name = attachmentName(selected)
+      name = selected.name
       media = selected.type === 'image' ? text(ref.mediaType) : mediaFor(name)
       if (
         typeof ref.bytes !== 'number' ||
@@ -350,9 +420,17 @@ export class DocumentTasks {
         ref.bytes < 0 ||
         ref.bytes > limit
       )
-        throw new Error('The attachment exceeds the file size limit.')
-      if (selected.type === 'image') bytes = (await this.ports.attachments.readImage(ref, signal)).data
-      else {
+        throw new DocWenIssue('input_too_large')
+      if (selected.type === 'image') {
+        bytes = (await this.ports.attachments.readImage(ref, signal)).data
+        if (logicalPath === undefined && fileMedia(name) !== media) {
+          const extension = Object.keys(IMAGE_TYPES).find(ext => IMAGE_TYPES[ext] === media)
+          if (extension) {
+            const stem = name.slice(0, name.length - path.posix.extname(name).length)
+            stagingName = stem.slice(0, 1024 - extension.length) + extension
+          }
+        }
+      } else {
         const chunks: Uint8Array[] = []
         let n = 0
         for await (const chunk of this.ports.attachments.readFileStream(ref, signal)) {
@@ -365,9 +443,12 @@ export class DocumentTasks {
       }
       if (bytes.length !== ref.bytes) throw new Error('The session attachment is incomplete.')
     } else throw new Error('Unknown input source.')
-    if (bytes.length > limit) throw new Error('The file exceeds the size limit.')
+    if (bytes.length > limit) throw new DocWenIssue('input_too_large')
     return {
-      name: desc.logicalPath === undefined ? name : portablePath(desc.logicalPath),
+      name,
+      logicalPath,
+      stagingName,
+      workspaceIdentity: workspace,
       bytes,
       media,
       role: typeof desc.role === 'string' ? desc.role : undefined,
@@ -378,7 +459,12 @@ export class DocumentTasks {
     if (!['workspace', 'attachment'].includes(String(desc.kind))) throw new Error('Invalid preview source.')
     const scope = await this.scope(id, signal)
     const items = desc.kind === 'attachment' ? visibleAttachments(await this.events(id)) : []
-    return this.loadSource(scope, desc, new Map(), items, signal, MAX_PREVIEW)
+    try {
+      return await this.loadSource(scope, desc, new Map(), items, signal, MAX_PREVIEW)
+    } catch (error) {
+      if (error instanceof DocWenIssue && error.code === 'input_too_large') throw new DocWenIssue('preview_too_large')
+      throw error
+    }
   }
 
   private async replySources(id: string, scope: Scope, ids: unknown, signal: AbortSignal) {
@@ -391,112 +477,126 @@ export class DocumentTasks {
     )
       throw new Error('Choose one or more distinct completed replies.')
     const events = await this.events(id)
+    const replies = ids.map(messageId => completedReply(events, messageId))
+    const separator = '\n\n---\n\n'
+    const separatorBytes = (replies.length - 1) * Buffer.byteLength(separator)
+    const replyBytes = replies.reduce((sum, reply) => sum + Buffer.byteLength(reply.markdown), separatorBytes)
+    if (replyBytes > MAX_DOCUMENT) throw new DocWenIssue('input_too_large')
     const parts: string[] = [],
       images: Source[] = [],
       bindings: Json[] = []
-    let total = 0
-    for (const messageId of ids) {
-      const { markdown, refs } = completedReply(events, messageId)
-      total += Buffer.byteLength(markdown)
-      if (total > MAX_RESULT) throw new Error('The selected replies exceed the size limit.')
+    let imageBytes = 0
+    let boundBytes = separatorBytes
+    for (const { markdown, refs } of replies) {
       const resolved = await replyImages(
         markdown,
         refs,
         this.ports.attachments,
         this.ports.workspaceFiles,
         scope,
+        { images: MAX_FILES_PER_TASK - 1 - images.length, bytes: MAX_RESULT - replyBytes - imageBytes },
         signal,
       )
       const replacements = new Map<string, string>()
       for (const image of resolved) {
         const ext = Object.keys(IMAGE_TYPES).find((k) => IMAGE_TYPES[k] === image.media)
-        if (!ext || images.length >= 64)
-          throw new Error('Too many referenced images or an unsupported image type.')
-        total += image.bytes.length
-        if (total > MAX_RESULT) throw new Error('The selected replies and images exceed the size limit.')
+        if (!ext) throw new DocWenIssue('linked_image_unavailable')
+        imageBytes += image.bytes.byteLength
         const name = `images/image-${images.length + 1}${ext}`
-        replacements.set(image.token, name)
+        for (const token of image.tokens) replacements.set(token, name)
         images.push({ name, bytes: image.bytes, media: image.media, role: 'linked_resource' })
       }
       const bound = bindImagePaths(markdown, replacements)
+      boundBytes += Buffer.byteLength(bound.markdown)
+      if (boundBytes > MAX_DOCUMENT || boundBytes + imageBytes > MAX_RESULT) throw new DocWenIssue('input_too_large')
       parts.push(bound.markdown)
       bindings.push(...bound.images)
     }
-    const bytes = Buffer.from(parts.join('\n\n---\n\n'))
-    if (bytes.length > MAX_DOCUMENT) throw new Error('The combined Markdown exceeds the document size limit.')
+    const combined = isolateReplyMarkdown(parts).join(separator)
+    const combinedBytes = Buffer.byteLength(combined)
+    if (combinedBytes > MAX_DOCUMENT || combinedBytes + imageBytes > MAX_RESULT) throw new DocWenIssue('input_too_large')
+    const bytes = Buffer.from(combined)
     return {
       sources: [{ name: 'Conversation.md', bytes, media: MARKDOWN, role: 'source' }, ...images],
       bindings: bindings.length ? { authored_sha256: hash(bytes), images: bindings } : undefined,
     }
   }
 
-  /** Resolve authored Markdown images only from selected resources, the source workspace directory,
-   * or the same previously verified Bundle. Local uploads never grant access to neighbouring files. */
+  /** Resolve Markdown images from selected resources, the source workspace directory,
+   * or the same verified bundle. Uploads and attachments only use selected images. */
   private async markdownSources(scope: Scope, descriptors: Json[], sources: Source[], signal: AbortSignal) {
     const index = sources.findIndex((s) => s.media === MARKDOWN && (!s.role || s.role === 'source'))
     if (index < 0) return
     const source = sources[index]
-    const markdown = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes)
-    const targets = imageTargets(markdown)
-    if (!targets.length) return
-    if (targets.length > 64) throw new Error('The Markdown references more than 64 images.')
+    const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(source.bytes)
+    const references = markdownImages(markdown)
+    if (!references.length) return
+    const targets = imageTargets(markdown, references)
     const desc = descriptors[index]
+    const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
+    const unplacedWorkspace = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity !== undefined)
+    const unplacedOther = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity === undefined)
+    const basenameOnly = unplacedOther.filter(s => {
+      const kind = descriptors[sources.indexOf(s)].kind
+      return kind === 'upload' || kind === 'attachment'
+    })
     const paths = new Map<string, string>()
     const resources = new Map<string, Source>()
+    const assignedPaths = new Map<Source, string>()
     let size = sources.reduce((n, s) => n + s.bytes.length, 0)
     for (const { token, url } of targets) {
       if (paths.has(token)) continue
-      const relative = decodeURIComponent(url).replaceAll('\\', '/')
-      if (!relative || /^(?:[a-z][a-z\d+.\-]*:|\/)/iu.test(relative) || relative.includes('\0')) {
-        throw new Error('Markdown images must use a relative path to a selected or session resource.')
-      }
-      let image = resources.get(relative)
+      const relative = relativeImagePath(url)
+      const logical = path.posix.join(path.posix.dirname(source.logicalPath ?? source.name), relative)
+      const workspaceTarget = desc.kind === 'workspace'
+        ? path.posix.join(path.posix.dirname(text(desc.path).replaceAll('\\', '/')), relative)
+        : undefined
+      if (!isRelativeWorkspacePath(workspaceTarget ?? logical)) throw new DocWenIssue('linked_image_unavailable')
+      let image = resources.get(logical)
       if (!image) {
-        const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.name), relative))
-        const selected = sources.filter((s) => s !== source && s.name === logical && IMAGE_MEDIA.has(s.media))
-        if (!selected.length && desc.kind === 'upload') {
-          selected.push(
-            ...sources.filter(
-              (s) => s !== source && s.name === path.posix.basename(relative) && IMAGE_MEDIA.has(s.media),
-            ),
-          )
+        const selected = images.filter(s => s.logicalPath === logical)
+        if (!selected.length && unplacedWorkspace.length) {
+          const identity = workspaceIdentity(scope, workspaceTarget ?? logical)
+          selected.push(...unplacedWorkspace.filter(s => s.workspaceIdentity === identity))
         }
-        if (selected.length > 1) throw new Error('A Markdown image has more than one matching resource.')
+        if (!selected.length && workspaceTarget === undefined) {
+          selected.push(...unplacedOther.filter(s => s.name === logical))
+        }
+        if (!selected.length && (desc.kind === 'upload' || desc.kind === 'attachment')) {
+          const basename = path.posix.basename(relative)
+          selected.push(...basenameOnly.filter(s => s.name === basename))
+        }
+        if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')
         image = selected[0]
         if (!image) {
-          if (desc.kind === 'workspace') {
-            const base = text(desc.path).replaceAll('\\', '/')
-            const target = path.posix.join(path.posix.dirname(base), relative)
-            image = await this.loadSource(
-              scope,
-              { kind: 'workspace', path: target },
-              new Map(),
-              [],
-              signal,
-              Math.min(MAX_DOCUMENT, MAX_RESULT - size),
-            )
+          let automatic: Json | undefined
+          if (workspaceTarget !== undefined) {
+            automatic = { kind: 'workspace', path: workspaceTarget }
           } else if (desc.kind === 'result') {
             const group = await this.store.get(scope.sessionId, text(desc.resultId))
-            const file = group.result.files.find((f) => f.path === logical && IMAGE_MEDIA.has(f.media))
-            if (file)
-              image = await this.loadSource(
-                scope,
-                { kind: 'result', resultId: desc.resultId, artifactId: file.id },
-                new Map(),
-                [],
-                signal,
-              )
+            const file = group.result.files.find(f => f.path === logical && IMAGE_MEDIA.has(f.media))
+            if (file) automatic = { kind: 'result', resultId: desc.resultId, artifactId: file.id }
           }
-          if (!image)
-            throw new Error('Select the image referenced by this Markdown file: ' + relative.slice(0, 120))
-          if (!IMAGE_MEDIA.has(image.media))
-            throw new Error('The selected Markdown resource is not a supported raster image.')
-          size += image.bytes.length
-          if (size > MAX_RESULT) throw new Error('The document and linked resources are too large.')
+          if (!automatic) throw new DocWenIssue('markdown_image_missing')
+          if (sources.length >= MAX_FILES_PER_TASK) throw new DocWenIssue('too_many_input_files')
+          try {
+            image = await this.loadSource(scope, automatic, new Map(), [], signal, Math.min(MAX_DOCUMENT, MAX_RESULT - size))
+          } catch (error) {
+            signal.throwIfAborted()
+            const issue = documentIssue(error)
+            if (issue.code === 'file_not_found') throw new DocWenIssue('markdown_image_missing')
+            if (issue.code === 'file_access_denied') throw new DocWenIssue('linked_image_unavailable')
+            throw error
+          }
+          if (!IMAGE_MEDIA.has(image.media)) throw new DocWenIssue('linked_image_unavailable')
+          size += image.bytes.byteLength
           sources.push(image)
         }
+        const previous = assignedPaths.get(image)
+        if (previous !== undefined && previous !== logical) throw new DocWenIssue('markdown_image_ambiguous')
+        assignedPaths.set(image, logical)
         image.role = 'linked_resource'
-        resources.set(relative, image)
+        resources.set(logical, image)
       }
       const num = sources.indexOf(image) + 1
       const ext = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === image.media)!
@@ -504,27 +604,32 @@ export class DocumentTasks {
     }
     for (const image of new Set(resources.values())) {
       const ext = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === image.media)!
-      image.name = `images/asset-${sources.indexOf(image) + 1}${ext}`
+      image.logicalPath = `images/asset-${sources.indexOf(image) + 1}${ext}`
     }
-    const bound = bindImagePaths(markdown, paths)
-    source.bytes = Buffer.from(bound.markdown)
-    return { authored_sha256: hash(source.bytes), images: bound.images }
+    const bound = bindImagePaths(markdown, paths, references)
+    if (bound.markdown !== markdown) {
+      const rewrittenSize = Buffer.byteLength(bound.markdown)
+      if (rewrittenSize > MAX_DOCUMENT || size - source.bytes.byteLength + rewrittenSize > MAX_RESULT)
+        throw new DocWenIssue('input_too_large')
+      source.bytes = Buffer.from(bound.markdown)
+    }
+    return bound.images.length ? { authored_sha256: hash(source.bytes), images: bound.images } : undefined
   }
 
   private async execute(
     id: string,
     taskId: string,
     scope: Scope,
-    intent: Json,
-    uploads: Map<string, Upload>,
-    admitted: readonly Admitted[],
+    intent: TaskRequest,
+    uploads: Map<string, StagedUpload>,
+    admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     progress: (n: number) => void,
   ): Promise<Result> {
     const action = intent.action
     if (action !== 'export' && action !== 'process') throw new Error('Choose an export or file operation.')
     const capId = action === 'export' ? EXPORT : text(intent.capabilityId)
-    const options = { ...object(intent.options ?? {}) }
+    const options = { ...intent.options }
     const work = await this.store.staging(id)
     let clean = true
     try {
@@ -540,19 +645,17 @@ export class DocumentTasks {
         capId === MIXED
           ? undefined
           : catalog.capabilities.find((c) => c.capability_id === capId && available(c))
-      if (!cap && capId !== MIXED) throw new Error(`The installed DocWen cannot run ${capId}.`)
+      if (!cap && capId !== MIXED) throw new DocWenIssue('unsupported_operation')
       let sources: Source[], label: string
       if (Object.hasOwn(options, 'markdown_resource_bindings'))
-        throw new Error('Markdown image bindings are derived from the selected resources.')
+        throw new DocWenIssue('invalid_request', 'Choose the images linked in the Markdown document.')
       if (action === 'export') {
         const exportData = await this.replySources(id, scope, intent.messageIds, signal)
         sources = exportData.sources
         if (exportData.bindings) options.markdown_resource_bindings = exportData.bindings
-        label = (intent.messageIds as string[]).length === 1 ? 'Conversation reply' : 'Conversation replies'
+        label = (intent.messageIds).length === 1 ? 'Conversation reply' : 'Conversation replies'
       } else {
-        const raw = objects(intent.sources)
-        if (!raw.length || raw.length > MAX_FILES_PER_TASK)
-          throw new Error(`Choose between 1 and ${MAX_FILES_PER_TASK} input files.`)
+        const raw = intent.sources
         const refs = raw.some((s) => s.kind === 'attachment')
           ? [...admitted, ...visibleAttachments(await this.events(id))]
           : []
@@ -631,12 +734,11 @@ export class DocumentTasks {
         return {
           collected,
           output,
-          warnings: terminal.diagnostics.flatMap((d) =>
-            (d.severity === 'warning' || d.code === 'POSTPROCESS_PROOFREAD_SKIPPED') &&
-            typeof d.message === 'string'
-              ? [d.message]
-              : [],
-          ),
+          warnings: terminal.diagnostics.flatMap((diagnostic) => {
+            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
+              return ['proofread_skipped']
+            return diagnostic.severity === 'warning' ? ['saved_with_warnings'] : []
+          }),
         }
       }
       const warnings: string[] = []
@@ -650,10 +752,10 @@ export class DocumentTasks {
           } = await perform(converter, [sources[index]], {}, PDF, false)
           if (collected.files.length !== 1 || collected.files[0].media !== PDF)
             throw new Error('A layout conversion returned an unexpected result.')
-          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal)
+          const otherBytes = sources.reduce((sum, source, i) => i === index ? sum : sum + source.bytes.length, 0)
+          const limit = Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)
+          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal, limit)
           sources[index] = { name: `layout-${index + 1}.pdf`, bytes, media: PDF }
-          if (sources.reduce((n, s) => n + s.bytes.length, 0) > MAX_RESULT)
-            throw new Error('Converted inputs exceed the merge size limit.')
           warnings.push(...stageWarnings)
         }
       }
@@ -673,7 +775,7 @@ export class DocumentTasks {
         id: taskId,
         label,
         created: new Date().toISOString(),
-        warnings: [...warnings, ...finalWarnings],
+        warnings: [...new Set([...warnings, ...finalWarnings])],
       }
       await this.store.publish(id, output, result, signal)
       return result

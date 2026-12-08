@@ -1,9 +1,10 @@
+import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignment.js'
+import { DocWenIssue } from './issues.js'
 import path from 'node:path'
 import { fileMedia } from './media.js'
-import { fromMarkdown } from 'mdast-util-from-markdown'
-import type { Nodes } from 'mdast'
 import { object, objects, text, type Input } from './machine.js'
-import { portablePath } from './documents.js'
+import { imageDescription, isPortablePath, markdownImages, portablePath } from './documents.js'
+import { isInputFilename } from './task-request.js'
 
 export type Json = Record<string, unknown>
 export const MIXED = 'docwen-dsh.merge-layouts'
@@ -17,15 +18,13 @@ export function mediaFor(name: string): string {
 
 export interface Source {
   name: string
+  logicalPath?: string
+  stagingName?: string
+  workspaceIdentity?: string
   media: string
   bytes: Uint8Array
   role?: string
 }
-export interface Admitted {
-  type: string
-  attachment: Json
-}
-
 export function available(item: Json): boolean {
   return item.availability === 'available' || item.availability === 'limited'
 }
@@ -38,38 +37,40 @@ export function assignInputs(
   capability: Json,
   sources: Source[],
 ): { name: string; role: Input['role']; kind: Input['kind'] }[] {
-  const slots = inputSlots(capability)
-  const count = new Map<string, number>()
+  const slots = inputSlots(capability) as (Json & InputSlot)[]
+  const chosen = matchInputSlots(slots, sources)
+  if (!chosen || !fitsInputSlots(slots, chosen))
+    throw new DocWenIssue('invalid_request', 'The selected files do not match the operation.')
   const names = new Set<string>()
-  const assigned = sources.map((source, index) => {
-    const possible = slots.filter(
-      (slot) => Array.isArray(slot.media_types) && slot.media_types.includes(source.media),
-    )
-    const slot = source.role
-      ? possible.find((s) => s.role === source.role)
-      : (possible.find((s) => s.role === 'source') ?? (possible.length === 1 ? possible[0] : undefined))
-    if (!slot || (slot.kind !== 'document' && slot.kind !== 'resource'))
-      throw new Error('A selected file does not match a declared input slot.')
+  const reservedRoots = new Set(sources.flatMap(source => {
+    const name = source.logicalPath ?? source.stagingName ?? source.name
+    return isPortablePath(name) ? [name.split('/')[0].toLowerCase()] : []
+  }))
+  return sources.map((source, index) => {
+    const slot = chosen[index]
+    if (slot.kind !== 'document' && slot.kind !== 'resource')
+      throw new DocWenIssue('unsupported_operation')
     const role = text(slot.role) as Input['role']
-    count.set(role, (count.get(role) ?? 0) + 1)
-    let name = portablePath(source.name)
+    let name = source.logicalPath ?? source.stagingName ?? source.name
+    if (source.logicalPath === undefined && isInputFilename(name) && !isPortablePath(name)) {
+      const safe = name.replace(/[:<>|"*?]/gu, '_').replace(/[. ]+$/u, '')
+      const extension = path.posix.extname(safe)
+      let stem = safe.slice(0, safe.length - extension.length).replace(/[. ]+$/u, '') || 'source'
+      if (!isPortablePath(stem + extension)) stem = '_' + stem
+      let attempt = 0
+      do {
+        const suffix = attempt === 0 ? '' : '-' + (attempt + 1)
+        name = stem.slice(0, 1024 - extension.length - suffix.length) + suffix + extension
+        attempt++
+      } while (reservedRoots.has(name.toLowerCase()) || names.has(name.toLowerCase()))
+    }
+    name = portablePath(name)
     // Independent inputs may have identical basenames. Linked resource paths are part of authored Markdown.
     if (names.has(name.toLowerCase()) && role === 'source') name = `inputs/${index + 1}/${name}`
     if (names.has(name.toLowerCase())) throw new Error('Two selected resources have the same logical path.')
     names.add(name.toLowerCase())
     return { name, role, kind: slot.kind as Input['kind'] }
   })
-  for (const slot of slots) {
-    const n = count.get(text(slot.role)) ?? 0
-    if (
-      typeof slot.min_items !== 'number' ||
-      n < slot.min_items ||
-      (typeof slot.max_items === 'number' && n > slot.max_items)
-    ) {
-      throw new Error(`The number of files selected for ${slot.role} does not match the capability.`)
-    }
-  }
-  return assigned
 }
 
 /** Offer the plugin's multi-step action only for layouts that can actually reach PDF. */
@@ -156,26 +157,24 @@ export function layoutPlan(
 
 /** Canonical inline destinations are interpreted by every supported Core. Preserve visible alt text,
  * including for reference-style images; never substitute inside code or ordinary links. */
-export function bindImagePaths(markdown: string, paths: Map<string, string>) {
+export function bindImagePaths(markdown: string, paths: Map<string, string>, images = markdownImages(markdown)) {
   const bindings = new Map<string, string>()
 
   const edits: [number, number, string][] = []
-  function walk(node: Nodes) {
-    if ((node.type === 'image' || node.type === 'imageReference') && node.position) {
-      const start = node.position.start.offset,
-        end = node.position.end.offset
-      if (start !== undefined && end !== undefined) {
-        const logical = paths.get(markdown.slice(start, end))
-        if (logical) {
-          const alt = (node.alt ?? '').replace(/[\\\[\]]/gu, (value) => '\\' + value)
-          const next = `![${alt}](${logical})`
-          edits.push([start, end, next])
-          bindings.set(next, logical)
-        }
-      }
-    } else if ('children' in node) node.children.forEach(walk)
+  for (const image of images) {
+    if (image.linkOnly) continue
+    if (image.url === '') {
+      edits.push([image.start, image.end, imageDescription(image.alt)])
+      continue
+    }
+    const logical = paths.get(image.token)
+    if (!logical) continue
+    const alt = image.alt.replace(/[\\\[\]]/gu, value => '\\' + value)
+    const size = image.dimensions ? ' =' + image.dimensions : ''
+    const next = `![${alt}](${logical}${size})`
+    edits.push([image.start, image.end, next])
+    bindings.set(next, logical)
   }
-  walk(fromMarkdown(markdown))
   let offset = 0
   const pieces: string[] = []
   for (const [start, end, replacement] of edits) {
@@ -188,5 +187,3 @@ export function bindImagePaths(markdown: string, paths: Map<string, string>) {
     images: [...bindings].map(([authored_token, logical_path]) => ({ authored_token, logical_path })),
   }
 }
-
-export { visibleAttachments } from './history.js'

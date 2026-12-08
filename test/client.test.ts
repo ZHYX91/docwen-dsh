@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { compatible, fileMedia, jobsFor, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
+import { attachmentChoices, attachmentItem, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
 
@@ -27,6 +27,37 @@ test('selection honours availability, source roles, and required non-source slot
   assert.ok(compatible({...cap, availability:'limited'},[item('yes.pdf')]))
   assert.ok(!compatible(capability('resolved',[pdf,{ ...pdf, role:'resolved',min_items:1 }]),[item('yes.pdf')]))
 })
+test('attachment choices label same filenames by conversation order and size', () => {
+  const attachments = [
+    { id: 'a', name: 'logo.png', mediaType: 'image/png', bytes: 72 },
+    { id: 'b', name: 'note.md', mediaType: 'text/markdown', bytes: 44 },
+    { id: 'c', name: 'logo.png', mediaType: 'image/png', bytes: 72 },
+    { id: 'd', name: 'logo.png', mediaType: 'image/png' },
+  ]
+  const choices = attachmentChoices(attachments, (english) => english)
+  assert.deepEqual(choices.map(({ label, bytes, value }) => [label, bytes, value]), [
+    ['logo.png (#1, 72 B)', 72, '["a","logo.png"]'],
+    ['note.md', 44, '["b","note.md"]'],
+    ['logo.png (#2, 72 B)', 72, '["c","logo.png"]'],
+    ['logo.png (#3)', undefined, '["d","logo.png"]'],
+  ])
+  assert.deepEqual(choices.map(a => a.name), attachments.map(a => a.name))
+})
+
+test('attachment selections use the admitted image MIME while retaining the original filename', () => {
+  const [choice] = attachmentChoices([{ id: 'image', name: 'scan.png', mediaType: 'image/jpeg', bytes: 80 }], en => en)
+  const selected = attachmentItem(choice)
+  assert.equal(selected.label, 'scan.png')
+  const jpeg = capability('convert.jpeg.to_pdf', [{ ...pdf, media_types: ['image/jpeg'] }])
+  const png = capability('convert.png.to_pdf', [{ ...pdf, media_types: ['image/png'] }])
+  assert.ok(compatible(jpeg, [selected]))
+  assert.ok(!compatible(png, [selected]))
+  const [job] = jobsFor(jpeg, [selected], {})
+  assert.deepEqual(JSON.parse(String(wireIntent(job.intent).body)).sources, [
+    { kind: 'attachment', attachmentId: 'image', attachmentName: 'scan.png' },
+  ])
+})
+
 test('a multi-file job observes the server file-count limit but permits independent batch jobs', () => {
   const sources = Array.from({ length: 65 }, (_, index) => item(`${index}.pdf`))
   const merged = capability('merge.pdf.documents', [{ role: 'source', min_items: 2, media_types: pdf.media_types }])
@@ -34,7 +65,7 @@ test('a multi-file job observes the server file-count limit but permits independ
   assert.deepEqual(jobsFor(merged, sources, {}), [])
   assert.equal(jobsFor(capability('split.pdf.every_page', [pdf]), sources, {}).length, 65)
 })
-test('Markdown plus individually picked images is a single job with explicit roles, including mixed uploads', async () => {
+test('Markdown plus individually picked images is a single job with linked roles, including mixed uploads', async () => {
   const cap = capability('convert.markdown_source.to_docx',[
     { ...pdf, media_types:['text/markdown'] }, {role:'linked_resource',min_items:0,media_types:['image/png']},
   ])
@@ -45,10 +76,12 @@ test('Markdown plus individually picked images is a single job with explicit rol
   const encoded = wireIntent(job.intent)
   assert.ok(encoded.multipart && encoded.body instanceof FormData)
   assert.deepEqual(JSON.parse(String(encoded.body.get('intent'))).sources,[
-    {kind:'upload',field:'file0',role:'linked_resource'}, {kind:'workspace',path:'original.md',role:'source'},
+    {kind:'upload',field:'file0',name:'local.png',role:'linked_resource'}, {kind:'workspace',path:'original.md'},
     {kind:'workspace',path:'assets/remote.png',role:'linked_resource'},
   ])
-  assert.equal(await (encoded.body.get('file0') as File).text(), 'PNG')
+  const part = encoded.body.get('file0') as File
+  assert.equal(part.name, 'file0')
+  assert.equal(await part.text(), 'PNG')
   assert.deepEqual(jobsFor(cap,[source,item('second.md'),photo],{}),[])
 })
 function delayed<T>() {
@@ -58,6 +91,37 @@ function delayed<T>() {
 }
 function result(id:string) { return {id, label:id, primary:'main', created:'2026-01-01', files:[], warnings:[]} }
 const exportJob = (id:string): Job => ({status:'queued',label:id,intent:{action:'export',messageIds:[id],options:{}}})
+test('same-named saved files keep distinct localized option and selection labels with their original IDs', () => {
+  const file = { path: 'Conversation.docx', bytes: 11, media: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: '' }
+  const results = [
+    { ...result('first'), label: 'Conversation reply', created: '2026-12-09T08:07:06.123Z', files: [{ ...file, id: 'word-a' }] },
+    { ...result('second'), label: 'Conversation reply', created: '2026-12-09T08:07:06.124Z', files: [{ ...file, id: 'word-b' }] },
+  ]
+  const english = (en: string) => en
+  const chinese = (_en: string, zh: string) => zh
+  const labels = [...results.map(saved => saved.label), 'Conversation replies', 'report.docx']
+  assert.deepEqual(labels.map(label => savedResultTitle(label, english)), labels)
+  assert.deepEqual(labels.map(label => savedResultTitle(label, chinese)), ['会话回复', '会话回复', '合编会话回复', 'report.docx'])
+  const choices = results.map(saved => savedFileOption(saved, saved.files[0], english))
+  const items = choices.map(({ value }) => {
+    const [resultId, artifactId] = JSON.parse(value)
+    const saved = results.find(r => r.id === resultId)!
+    return resultItem(saved, saved.files.find(f => f.id === artifactId)!)
+  })
+  assert.notEqual(choices[0].label, choices[1].label)
+  assert.ok(choices[0].label.endsWith('.123') && choices[1].label.endsWith('.124'))
+  assert.deepEqual(choices.map(choice => choice.label), items.map(item => itemLabel(item, english)))
+  assert.deepEqual(results.map(saved => savedFileOption(saved, saved.files[0], chinese).label),
+    items.map(item => itemLabel(item, chinese)))
+  assert.notEqual(itemLabel(items[0], english), itemLabel(items[0], chinese))
+  assert.deepEqual(items.map(item => item.label), ['Conversation.docx', 'Conversation.docx'])
+  const request = wireIntent({ action: 'process', capabilityId: 'merge', options: {}, inputs: items })
+  assert.deepEqual(JSON.parse(String(request.body)).sources, [
+    { kind: 'result', resultId: 'first', artifactId: 'word-a' },
+    { kind: 'result', resultId: 'second', artifactId: 'word-b' },
+  ])
+})
+
 test('retry sends only failed rows, keeps successful files and preserves chronological results', async t => {
   const calls: { label: string; taskId: string }[] = []
   t.mock.method(globalThis,'fetch',async (address:string, init: RequestInit) => {
@@ -72,7 +136,7 @@ test('retry sends only failed rows, keeps successful files and preserves chronol
   const binding = new SessionBinding('session')
   await binding.submit([exportJob('one'),exportJob('two')])
   assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['failed','done'])
-  await binding.submit(binding.snapshot().jobs,true)
+  await binding.retry()
   assert.deepEqual(calls.map(c=>c.label),['one','two','one'])
   assert.equal(calls[0].taskId, calls[2].taskId)
   assert.notEqual(calls[0].taskId, calls[1].taskId)
@@ -100,8 +164,12 @@ test('lost replies recover only the owning result and do not redispatch complete
   await binding.submit([exportJob('a'),exportJob('b')])
   assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['uncertain','done'])
   assert.equal(binding.snapshot().jobs[0].taskId, posts[0])
+  await binding.submit([exportJob('a')])
+  await binding.submit(jobsFor(capability('convert.pdf',[pdf]),[item('file.pdf')],{}))
+  assert.equal(posts.length, 2, 'Neither the same reply nor a new file may replace the unconfirmed queue')
+  assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['uncertain','done'])
   available = true
-  await binding.submit(binding.snapshot().jobs,true)
+  await binding.retry(posts[0])
   assert.equal(posts.length, 2)
   assert.equal(checks, 2)
   assert.deepEqual(binding.snapshot().jobs.map(j=>[j.status,j.resultId]),posts.map(id=>['done',id]))
@@ -109,6 +177,187 @@ test('lost replies recover only the owning result and do not redispatch complete
   await binding.submit([exportJob('a')])
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2], posts[0])
+})
+test('a lost export and unavailable readback keep the exact attempt until it is checked or retried', async t => {
+  const posts: string[] = []
+  const checking = delayed<void>()
+  const interruptedRead = delayed<Response>()
+  let resultReads = 0
+  let serverCancellations = 0
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const query = new URL(address, 'http://test').searchParams
+    switch (query.get('action')) {
+      case 'result': {
+        if (query.get('resultId') !== posts[0]) return Response.json({}, { status: 404 })
+        resultReads++
+        if (resultReads === 1) return Response.json({}, { status: 503 })
+        if (resultReads === 2) {
+          checking.resolve()
+          return interruptedRead.promise
+        }
+        return Response.json({}, { status: 404 })
+      }
+      case 'cancel': serverCancellations++; return Response.json({ ok: true })
+      case 'list': return Response.json({ results: [] })
+      case 'run': {
+        const taskId = query.get('taskId')!
+        posts.push(taskId)
+        if (posts.length === 1) throw new TypeError('The export response was lost')
+        if (posts.length === 2) return Response.json({}, { status: 422 })
+        assert.deepEqual(JSON.parse(String(init.body)).messageIds, ['earlier-reply'])
+        return Response.json(result(taskId))
+      }
+      default: throw new Error('Unexpected request')
+    }
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('earlier-reply'), exportJob('failed-reply')])
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'failed'])
+
+  const firstCheck = binding.retry(posts[0])
+  await checking.promise
+  await binding.cancel()
+  interruptedRead.resolve(Response.json({}, { status: 503 }))
+  await firstCheck
+  assert.equal(serverCancellations, 0, 'Interrupting a readback must not cancel the task ID at the host')
+  await binding.submit([exportJob('new-reply')])
+  assert.equal(posts.length, 2)
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'failed'])
+
+  await binding.retry(posts[0])
+  assert.equal(resultReads, 3)
+  assert.equal(posts.length, 3)
+  assert.equal(posts[2], posts[0], 'Retriable work uses the original attempt ID')
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'failed'])
+})
+
+test('a definite run connection rejection pauses a batch and permits same-ID retry after a fresh check', async t => {
+  const cases = [
+    { status: 503, code: 'docwen_unavailable', savedOnFailure: true },
+    { status: 409, code: 'docwen_incompatible', savedOnFailure: true },
+    { status: 503, code: 'docwen_unavailable', savedOnFailure: false },
+    { status: 409, code: 'docwen_incompatible', savedOnFailure: false },
+    { status: 404, code: 'docwen_not_found', savedOnFailure: false },
+    { status: 403, code: 'docwen_permission_denied', savedOnFailure: false },
+  ]
+  for (const sample of cases) {
+    await t.test(sample.code + (sample.savedOnFailure ? ' with saved result' : ' without saved result'), async current => {
+      const posts: { taskId: string; path: string }[] = []
+      const reads: string[] = []
+      let probes = 0
+      current.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+        const query = new URL(address, 'http://test').searchParams
+        switch (query.get('action')) {
+          case 'catalog':
+            probes++
+            return Response.json({ version: 'recheck-' + probes, capabilities: [], templates: [], numberingSchemes: [], optimizations: [] })
+          case 'result': {
+            const id = query.get('resultId')!
+            reads.push(id)
+            return sample.savedOnFailure && posts.length === 1
+              ? Response.json(result(id))
+              : Response.json({}, { status: 404 })
+          }
+          case 'run': {
+            const taskId = query.get('taskId')!
+            const path = JSON.parse(String(init.body)).sources[0].path
+            posts.push({ taskId, path })
+            if (posts.length === 1) return Response.json({ code: sample.code }, { status: sample.status })
+            return Response.json(result(taskId))
+          }
+          default: throw new Error('Unexpected request')
+        }
+      })
+      const binding = new SessionBinding('session')
+      await binding.refreshCatalog()
+      const cap = capability('convert.pdf', [pdf])
+      await binding.submit(jobsFor(cap, [item('first.pdf'), item('second.pdf')], {}))
+      const firstId = posts[0].taskId
+      assert.deepEqual(reads, [firstId])
+      assert.deepEqual(posts.map(row => row.path), ['first.pdf'])
+      assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: sample.code })
+      assert.equal(binding.snapshot().catalog, undefined)
+      assert.deepEqual(binding.snapshot().jobs.map(job => job.status), [sample.savedOnFailure ? 'done' : 'failed', 'queued'])
+      assert.deepEqual(binding.snapshot().results.map(saved => saved.id), sample.savedOnFailure ? [firstId] : [])
+
+      await binding.retry()
+      await binding.submit(jobsFor(cap, [item('new.pdf')], {}))
+      assert.equal(posts.length, 1, 'No further task is dispatched before reconnecting')
+
+      await binding.refreshCatalog(true)
+      assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: 'recheck-2' })
+      await binding.retry()
+      assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'done'])
+      assert.deepEqual(posts.map(row => row.path), sample.savedOnFailure
+        ? ['first.pdf', 'second.pdf'] : ['first.pdf', 'first.pdf', 'second.pdf'])
+      if (!sample.savedOnFailure) {
+        assert.equal(posts[1].taskId, firstId)
+        assert.deepEqual(reads, [firstId, firstId])
+      }
+      assert.notEqual(posts.at(-1)!.taskId, firstId)
+    })
+  }
+})
+
+test('bare 503, an unreadable response and an unconfirmed exit keep the outcome uncertain', async t => {
+  const failures = [
+    () => Response.json({}, { status: 503 }),
+    () => new Response('temporarily unavailable', { status: 503 }),
+    () => { throw new TypeError('Network response lost') },
+    () => Response.json({ code: 'process_exit_unconfirmed' }, { status: 409 }),
+  ]
+  let dispatches = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'catalog') return Response.json({ version: 'mock' })
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    return failures[dispatches++]()
+  })
+  const binding = new SessionBinding('session')
+  await binding.refreshCatalog()
+  await binding.submit(failures.map((_, index) => exportJob(String(index))))
+  assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: 'mock' })
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), failures.map(() => 'uncertain'))
+  await binding.submit([exportJob('another')])
+  assert.equal(dispatches, failures.length)
+})
+
+test('a rejected retry cannot settle an older attempt whose outcome is unknown', async t => {
+  const attempts: string[] = []
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'catalog') return Response.json({ version: 'mock' })
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    attempts.push(query.get('taskId')!)
+    if (attempts.length === 1) throw new TypeError('The first outcome was lost')
+    return Response.json({ code: 'docwen_unavailable' }, { status: 503 })
+  })
+  const binding = new SessionBinding('session')
+  await binding.refreshCatalog()
+  await binding.submit([exportJob('reply')])
+  assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  await binding.retry()
+  assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: 'docwen_unavailable' })
+  assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  assert.deepEqual(attempts, [attempts[0], attempts[0]])
+})
+
+test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
+  const replies = [
+    ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],
+  ] as const
+  let attempt = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    const [code, status] = replies[attempt++]
+    return Response.json({ code }, { status })
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('busy'), exportJob('cancelled'), exportJob('saved')])
+  assert.deepEqual(binding.snapshot().jobs.map(job => [job.status, job.error]), [
+    ['failed', 'task_busy'], ['cancelled', undefined], ['uncertain', 'result_already_saved'],
+  ])
 })
 test('cancelling uses the running session task ID and prevents every undispatched row', async t => {
   const running = delayed<Response>()
@@ -119,7 +368,7 @@ test('cancelling uses the running session task ID and prevents every undispatche
     assert.equal(new Headers(init.headers).get('x-docwen-dsh'),'1')
     if (query.get('action') === 'cancel') {
       cancelId = JSON.parse(String(init.body)).taskId
-      running.resolve(Response.json({error:'Cancelled'},{status:409}))
+      running.resolve(Response.json({code:'request_cancelled'},{status:499}))
       return Response.json({ok:true})
     }
     if (query.get('action') === 'result') return Response.json({error:'missing'},{status:404})
@@ -229,7 +478,11 @@ test('attachment refreshes retain the latest list and ignore superseded errors',
 test('a superseded active-task failure cannot mask a later successful status', async t => {
   const old = delayed<Response>()
   let requests = 0
-  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? old.promise : Response.json({ id: 'current' }))
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    if (new URL(address, 'http://test').searchParams.get('action') === 'list')
+      return Response.json({ results: [] })
+    return ++requests === 1 ? old.promise : Response.json({ active: { id: 'current' }, resultRevision: 'initial' })
+  })
   const binding = new SessionBinding('session')
   const signal = new AbortController().signal
   const first = binding.refreshActive(signal)
@@ -237,6 +490,181 @@ test('a superseded active-task failure cannot mask a later successful status', a
   old.resolve(Response.json({ error: 'Expired status request' }, { status: 500 }))
   await first
   assert.equal(binding.snapshot().active?.id, 'current')
+  assert.equal(binding.snapshot().error, undefined)
+})
+
+test('status polling is shared by open views, stops when they close, and refreshes on reopening', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const statusSignals: AbortSignal[] = []
+  const pending = delayed<Response>()
+  let active: { id: string } | null = { id: 'external-task' }
+  const drain = () => new Promise<void>(resolve => { setImmediate(resolve) })
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'list') {
+      return Response.json({ results: active ? [] : [result('external-task')] })
+    }
+    assert.equal(query.get('action'), 'status')
+    statusSignals.push(init.signal!)
+    if (statusSignals.length === 4) return pending.promise
+    return Response.json({ active, resultRevision: active ? 'running' : 'saved' })
+  })
+  const binding = new SessionBinding('session')
+  try {
+    const closePanel = binding.watchStatus()
+    const closeExport = binding.watchStatus()
+    await drain()
+    assert.equal(statusSignals.length, 1, 'Opening two views starts just one poll')
+    assert.equal(binding.snapshot().active?.id, 'external-task')
+    closePanel()
+    closePanel()
+    t.mock.timers.tick(800)
+    await drain()
+    assert.equal(statusSignals.length, 2, 'The export window still owns the shared poll')
+    assert.equal(statusSignals[1].aborted, false)
+
+    closeExport()
+    assert.equal(statusSignals[1].aborted, true)
+    active = null
+    t.mock.timers.tick(10_000)
+    await drain()
+    assert.equal(statusSignals.length, 2)
+    assert.equal(binding.snapshot().active?.id, 'external-task', 'No view was open when the external task finished')
+
+    const closeReopenedExport = binding.watchStatus()
+    await drain()
+    assert.equal(statusSignals.length, 3, 'Reopening the export window checks status immediately')
+    assert.equal(binding.snapshot().active, null)
+    assert.deepEqual(binding.snapshot().results.map(row => row.id), ['external-task'])
+    t.mock.timers.tick(6000)
+    assert.equal(statusSignals.length, 4)
+    binding.dispose()
+    assert.equal(statusSignals[3].aborted, true, 'Disposal aborts the in-flight status request')
+    pending.resolve(Response.json({ active: { id: 'stale' }, resultRevision: 'late' }))
+    await drain()
+    closeReopenedExport()
+    binding.watchStatus()()
+    t.mock.timers.tick(10_000)
+    await drain()
+    assert.equal(statusSignals.length, 4)
+    assert.equal(binding.snapshot().active, null)
+  } finally { binding.dispose() }
+})
+
+test('a task that finishes between idle polls updates saved results by revision', async t => {
+  let revision = 'before', lists = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const action = new URL(address, 'http://test').searchParams.get('action')
+    if (action === 'status') return Response.json({ active: null, resultRevision: revision })
+    assert.equal(action, 'list')
+    lists++
+    return Response.json({ results: [result(revision)] })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  revision = 'after'
+  await binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  assert.equal(binding.snapshot().active, null)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['after'])
+  assert.equal(lists, 2)
+})
+
+test('saved results keep a continuous history after new items and an external deletion', async t => {
+  const row = (time: number) => [time, result('item-' + time)] as const
+  let rows = [row(8), row(7), row(6), row(5), row(4), row(3), row(2), row(1)]
+  let resultRevision = 'before'
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'status') return Response.json({ active: null, resultRevision })
+    assert.equal(query.get('action'), 'list')
+    const before = query.get('before')
+    const start = before ? rows.findIndex(([time, row]) => before === String(time) + ':' + row.id) + 1 : 0
+    if (before) assert.ok(start > 0, 'use a real cursor from the current page')
+    const last = rows[start + 1]
+    const next = last && rows[start + 2] ? String(last[0]) + ':' + last[1].id : undefined
+    return Response.json({ results: rows.slice(start, start + 2).map(([, row]) => row), next })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  await binding.moreResults()
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['item-8', 'item-7', 'item-6', 'item-5'])
+  rows = [row(11), row(10), row(9), ...rows.filter(([time]) => time !== 5)]
+  resultRevision = 'after'
+  await binding.refreshActive(signal)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), [
+    'item-11', 'item-10', 'item-9', 'item-8', 'item-7', 'item-6', 'item-4', 'item-3',
+  ])
+  await binding.moreResults()
+  assert.deepEqual(binding.snapshot().results.slice(-3).map(row => row.id), ['item-3', 'item-2', 'item-1'])
+})
+
+test('result polling does not interrupt a page requested by the user', async t => {
+  const older = delayed<Response>()
+  let resultRevision = 'before', headFetches = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'status') return Response.json({ active: null, resultRevision })
+    if (query.has('before')) return older.promise
+    headFetches++
+    return Response.json({ results: [result('recent')], next: '2:recent' })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  const more = binding.moreResults()
+  resultRevision = 'after'
+  await binding.refreshActive(signal)
+  assert.equal(headFetches, 1)
+  older.resolve(Response.json({ results: [result('old')], next: '1:old' }))
+  await more
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['recent', 'old'])
+  await binding.refreshActive(signal)
+  assert.equal(headFetches, 2)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['recent', 'old'])
+})
+
+test('a failed saved-results fetch does not acknowledge the revision', async t => {
+  let lists = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    if (new URL(address, 'http://test').searchParams.get('action') === 'status')
+      return Response.json({ active: null, resultRevision: 'same' })
+    if (++lists === 1) return Response.json({ error: 'Private system details', code: 'untrusted_code' }, { status: 500 })
+    return Response.json({ results: [result('saved')] })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  assert.equal(binding.snapshot().error, 'operation_failed')
+  await binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['saved'])
+  assert.equal(binding.snapshot().error, undefined)
+  assert.equal(lists, 2)
+})
+
+test('connection checks expose the version and classify retry failures without raw errors', async t => {
+  const first = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    assert.equal(new URL(address, 'http://test').searchParams.get('action'), 'catalog')
+    if (++requests === 1) return first.promise
+    return Response.json({ code: 'docwen_not_found', error: 'Private executable path' }, { status: 404 })
+  })
+  const binding = new SessionBinding('owner')
+  assert.deepEqual(binding.snapshot().connection, { status: 'idle' })
+  const checking = binding.refreshCatalog()
+  const remount = binding.refreshCatalog()
+  assert.deepEqual(binding.snapshot().connection, { status: 'checking' })
+  first.resolve(Response.json({ version: '0.24.2', capabilities: [], templates: [], numberingSchemes: [], optimizations: [] }))
+  await Promise.all([checking, remount])
+  assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: '0.24.2' })
+  assert.equal(requests, 1)
+  await binding.refreshCatalog(true)
+  assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: 'docwen_not_found' })
+  assert.equal(binding.snapshot().catalog, undefined)
   assert.equal(binding.snapshot().error, undefined)
 })
 
@@ -286,9 +714,10 @@ test('a remounted panel can submit its original ordered files and options only i
   let notifications = 0
   const unmount = binding.subscribe(() => { notifications++ })
   binding.updateWorkbench({ items: [item('second.pdf'), source], path: 'unfinished/path', selected: merged.capability_id,
-    options: { pages: [3, 1], offset_range: '2-4' }, preview: source.key })
+    options: { pages: [3, 1], offset_range: '2-4' }, optionDrafts: { pages: '3, 1' }, preview: source.key })
   binding.updateResultView('saved', { expanded: true, sectionIndex: 2, imageId: 'picture' })
   binding.updateExportOptions('combined', { template_name: 'chosen-template', proofread: {} })
+  binding.updateExportOptionDrafts('combined', { wiki_links: '[{"unfinished":' })
   unmount()
   const before = notifications
   binding.updateResultView('saved', { sectionIndex: 1 })
@@ -298,10 +727,13 @@ test('a remounted panel can submit its original ordered files and options only i
   const remounted = binding.snapshot()
   assert.equal(remounted.workbench.path, 'unfinished/path')
   assert.equal(remounted.workbench.preview, source.key)
+  assert.deepEqual(remounted.workbench.optionDrafts, { pages: '3, 1' })
   assert.deepEqual(remounted.resultViews.saved, { expanded: true, sectionIndex: 1, imageId: 'picture' })
   assert.equal(remounted.exportOptions.combined.template_name, 'chosen-template')
+  assert.deepEqual(remounted.exportOptionDrafts.combined, { wiki_links: '[{"unfinished":' })
   assert.deepEqual(new SessionBinding('other').snapshot().workbench.items, [])
   assert.deepEqual(new SessionBinding('other').snapshot().resultViews, {})
+  assert.deepEqual(new SessionBinding('other').snapshot().exportOptionDrafts, {})
   let posted = false
   t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
     const query = new URL(address, 'http://test').searchParams
@@ -310,7 +742,7 @@ test('a remounted panel can submit its original ordered files and options only i
     assert.ok(init.body instanceof FormData)
     const request = JSON.parse(String(init.body.get('intent')))
     assert.equal(request.capabilityId, merged.capability_id)
-    assert.deepEqual(request.sources, [{ kind: 'workspace', path: 'second.pdf' }, { kind: 'upload', field: 'file1' }])
+    assert.deepEqual(request.sources, [{ kind: 'workspace', path: 'second.pdf' }, { kind: 'upload', field: 'file1', name: 'local.pdf' }])
     assert.deepEqual(request.options, { pages: [3, 1], offset_range: '2-4' })
     assert.equal(await (init.body.get('file1') as File).text(), 'original bytes')
     posted = true
@@ -323,6 +755,8 @@ test('a remounted panel can submit its original ordered files and options only i
   assert.deepEqual(binding.snapshot().workbench.items, [], 'plugin disposal must release retained browser Files')
   assert.deepEqual(binding.snapshot().resultViews, {})
   assert.deepEqual(binding.snapshot().exportOptions, {})
+  assert.deepEqual(binding.snapshot().workbench.optionDrafts, {})
+  assert.deepEqual(binding.snapshot().exportOptionDrafts, {})
   binding.updateWorkbench({ items: [source] })
   assert.deepEqual(binding.snapshot().workbench.items, [], 'disposed bindings cannot reacquire draft files')
 })
