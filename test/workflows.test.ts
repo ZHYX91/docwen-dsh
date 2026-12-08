@@ -62,6 +62,22 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
   ])
 })
 
+test('keeps image dimensions on an authored continuation line', () => {
+  const first = '![Before](first.png\r\n =120x80)'
+  const second = '![After](second.png =\n120x80)'
+  const third = '![Closing](third.png =120x80\n)'
+  const separate = '![Separate](unlinked.png\n\n =120x80)'
+  const tokens = [first, second, third]
+  const markdown = [...tokens, separate].join('\n\n')
+  const names = ['first.png', 'second.png', 'third.png']
+  assert.deepEqual(imageTargets(markdown), tokens.map((token, index) => ({ token, url: names[index] })))
+  const bound = bindImagePaths(markdown, new Map(tokens.map((token, index) => [token, 'images/' + names[index]])))
+  assert.deepEqual(bound.images.map(image => image.authored_token), [
+    '![Before](images/first.png =120x80)', '![After](images/second.png =120x80)', '![Closing](images/third.png =120x80)',
+  ])
+  assert.equal(sections(markdown)[0].draftMarkdown, ['Before', 'After', 'Closing', separate].join('\n\n'))
+})
+
 test('retains supported image dimensions and text when binding or quoting a section', () => {
   const wiki = '![[images/Chart 100%.png|Chart|20x10]]'
   const width = '![[plot.png|12x]]'

@@ -136,7 +136,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
         ...(size && { dimensions: size[1] + 'x' + (size[2] ?? '') }) })
     }
     let opening: number | undefined
-    for (const match of text.matchAll(/!\[|[ \t]+=[ \t]*(\d*)x(\d*)[ \t]*\)|[\r\n]/gu)) {
+    for (const match of text.matchAll(/!\[|[ \t\r\n]+=[ \t\r\n]*(\d*)x(\d*)[ \t\r\n]*\)/gu)) {
       if (match[0] === '![') {
         opening = match.index
         continue
@@ -148,7 +148,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
       const end = block.start + match.index + match[0].length
       if (!sizedVisible(start, end, block.start)) continue
       // Let CommonMark read the destination and alt after masking the authored size suffix.
-      const masked = text.slice(candidate, match.index) + ' '.repeat(match[0].length - 1) + ')'
+      const masked = text.slice(candidate, match.index) + match[0].slice(0, -1).replace(/[^\r\n]/gu, ' ') + ')'
       const paragraph = fromMarkdown(masked).children[0]
       if (paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) continue
       const node = paragraph.children[0]
