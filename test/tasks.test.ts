@@ -676,7 +676,7 @@ test('handles the DSH web bridge origin and requires an explicit same-host mutat
 for (const [extension, media, kind, role, preferred] of [
   ['pdf', 'application/pdf', 'document', 'primary', false],
   ['pdf', 'application/pdf', 'document', 'primary', true],
-  ['csv', 'text/csv', 'resource', 'worksheet', true],
+  ['csv', 'text/csv', 'resource', 'supplementary', true],
   ['png', 'image/png', 'resource', 'image', false],
 ] as const) {
   test(`native delivery includes ordered ${extension} peers (preferred second: ${preferred})`, async () => {

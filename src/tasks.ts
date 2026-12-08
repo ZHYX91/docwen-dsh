@@ -288,9 +288,10 @@ export class DocumentTasks {
     const primary = byId.get(result.primary)
     if (!primary) return []
     const entries = result.entries
-      .filter(entry => entry.preferred || entry.role !== 'supplementary')
+      .filter(entry => entry.preferred || entry.role !== 'supplementary' || byId.get(entry.artifact_id)?.media === primary.media)
       .map(entry => byId.get(entry.artifact_id))
-    // Deliver independent outputs in order. The panel retains the complete bundle.
+    // Core uses supplementary for both table peers and optional audit files.
+    // Same-format peers are outputs, while the panel retains the complete bundle.
     const selected = !result.relations.length && entries.length ? entries : [primary]
     const delivered = []
     for (const file of selected) {

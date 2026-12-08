@@ -557,7 +557,21 @@ async function verifyHost({
   const [delivery] = split.deliveries
   assert.equal(delivery.turn, 3)
   assert.equal(delivery.count, 2)
+  await writeFile(path.join(workspace, 'two-tables.md'), [
+    '# Tables', '', '| Key | Value |', '| --- | --- |', '| first | one |', '', 'Separate tables', '',
+    '| Key | Value |', '| --- | --- |', '| second | two |', '',
+  ].join('\n'))
+  const tables = await (await checked(await request('/api/docwen-smoke-tool?case=tables', { method: 'POST' }))).json()
+  assert.equal(tables.successful, true)
+  assert.equal(tables.deliveries.length, 1)
+  assert.equal(tables.deliveries[0].count, 2, 'Model delivery includes both independent CSV tables.')
   const { results } = await (await checked(await request(uri('list')))).json()
+  const tableResult = results.find(item => item.files.length === 2 && item.files.every(file => file.media === 'text/csv'))
+  assert.ok(tableResult, 'the two CSV tables remain in Saved Results')
+  assert.deepEqual(tables.deliveries[0].files, tableResult.entries.map(entry => {
+    const file = tableResult.files.find(item => item.id === entry.artifact_id)
+    return { name: path.posix.basename(file.path), sha256: file.sha256 }
+  }))
   const splitResult = results.find((item) => item.files.length === 2 && item.files.every((file) => file.media === 'application/pdf'))
   assert.ok(splitResult, 'the complete split remains in Saved Results')
   const splitFiles = splitResult.entries.map((entry) => splitResult.files.find((file) => file.id === entry.artifact_id))

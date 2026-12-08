@@ -26,10 +26,15 @@ export function apply(ctx) {
       if (!agent || !replyId) return new Response(null, { status: 409 })
       const callId = 'docwen-test-' + randomUUID()
       const session = agent.session
-      const split = new URL(request.url, 'http://localhost').searchParams.get('case') === 'split'
-      const turn = split ? 3 : 2
-      const options = split
-        ? { action: 'process', capabilityId: 'split.pdf.every_page', sources: [{ kind: 'workspace', path: 'two-pages.pdf' }], options: {} }
+      const scenario = new URL(request.url, 'http://localhost').searchParams.get('case')
+      const processCases = {
+        split: { turn: 3, capabilityId: 'split.pdf.every_page', path: 'two-pages.pdf' },
+        tables: { turn: 4, capabilityId: 'convert.markdown_tables.to_csv', path: 'two-tables.md' },
+      }
+      const operation = Object.hasOwn(processCases, scenario) ? processCases[scenario] : undefined
+      const turn = operation?.turn ?? 2
+      const options = operation
+        ? { action: 'process', capabilityId: operation.capabilityId, sources: [{ kind: 'workspace', path: operation.path }], options: {} }
         : { action: 'export', messageIds: [replyId], options: {} }
       session.append('turn/start', { turn })
       try {
@@ -53,7 +58,7 @@ export function apply(ctx) {
           successful: batch.results.length === 1 && batch.results[0].result.isError === false,
           deliveries: await Promise.all(presentations.map(async (e) => ({
             turn: e.data.turn, count: e.data.files.length,
-            ...(split ? { files: await Promise.all(e.data.files.map(async (file) => ({
+            ...(operation ? { files: await Promise.all(e.data.files.map(async (file) => ({
               name: path.basename(file.path),
               sha256: createHash('sha256').update(await readFile(file.path)).digest('hex'),
             }))) } : {}),
