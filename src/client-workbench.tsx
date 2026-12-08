@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { api, attachmentChoices, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, LAYOUT_MERGE, resultItem, savedFileOption, savedResultTitle, shifted, sourceSlot, workbenchOptions,
+import { api, attachmentChoices, attachmentItem, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, LAYOUT_MERGE, resultItem, savedFileOption, savedResultTitle, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
 import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
@@ -88,9 +88,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
   const attachmentOptions = attachmentChoices(attachments, t)
   const attached = (id: string) => {
     const value = attachmentOptions.find(a => a.value === id)
-    if (value) changeItems([...items, { key: identifier(), label: value.label, bytes: value.bytes,
-      media: fileMedia(value.name, value.mediaType),
-      source: { kind: 'attachment', attachmentId: value.id, attachmentName: value.name } }])
+    if (value) changeItems([...items, attachmentItem(value)])
   }
   const saved = (id: string) => {
     if (!id) return

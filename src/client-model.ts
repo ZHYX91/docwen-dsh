@@ -79,6 +79,11 @@ export function attachmentChoices(attachments: Attachment[], t: Text) {
     return { ...attachment, value: attachmentKey(id, name), label }
   })
 }
+export function attachmentItem(attachment: Attachment & { label: string }): Item {
+  return { key: identifier(), label: attachment.label, bytes: attachment.bytes, media: attachment.mediaType,
+    source: { kind: 'attachment', attachmentId: attachment.id, attachmentName: attachment.name } }
+}
+
 export function savedResultTitle(label: string, t: Text): string {
   if (label === 'Conversation reply') return t(label, '会话回复')
   if (label === 'Conversation replies') return t(label, '合编会话回复')

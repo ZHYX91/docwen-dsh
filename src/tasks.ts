@@ -49,8 +49,6 @@ import {
   EXPORT,
   IMPORT,
   MARKDOWN,
-  object,
-  objects,
   runMachine,
   text,
   UnconfirmedExit,
@@ -218,16 +216,12 @@ export class DocumentTasks {
     return visibleAttachments(await this.events(id)).map((item) => {
       const name = attachmentName(item.attachment)
       const bytes = item.attachment.bytes
+      const media = typeof item.attachment.mediaType === 'string' ? item.attachment.mediaType : 'application/octet-stream'
       return {
         id: item.attachment.attachmentId,
         name,
         bytes: typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined,
-        mediaType: fileMedia(
-          name,
-          typeof item.attachment.mediaType === 'string'
-            ? item.attachment.mediaType
-            : 'application/octet-stream',
-        ),
+        mediaType: item.type === 'image' ? media : fileMedia(name, 'application/octet-stream'),
       }
     })
   }
@@ -385,6 +379,7 @@ export class DocumentTasks {
       throw new DocWenIssue('invalid_request', 'Choose a portable logical path for the input.')
     let name: string, bytes: Uint8Array, media: string
     let workspace: string | undefined
+    let stagingName: string | undefined
     if (desc.kind === 'workspace') {
       const locator = text(desc.path)
       name = path.posix.basename(locator.replaceAll('\\', '/'))
@@ -425,8 +420,16 @@ export class DocumentTasks {
         ref.bytes > limit
       )
         throw new DocWenIssue('input_too_large')
-      if (selected.type === 'image') bytes = (await this.ports.attachments.readImage(ref, signal)).data
-      else {
+      if (selected.type === 'image') {
+        bytes = (await this.ports.attachments.readImage(ref, signal)).data
+        if (logicalPath === undefined && fileMedia(name) !== media) {
+          const extension = Object.keys(IMAGE_TYPES).find(ext => IMAGE_TYPES[ext] === media)
+          if (extension) {
+            const stem = name.slice(0, name.length - path.posix.extname(name).length)
+            stagingName = stem.slice(0, 1024 - extension.length) + extension
+          }
+        }
+      } else {
         const chunks: Uint8Array[] = []
         let n = 0
         for await (const chunk of this.ports.attachments.readFileStream(ref, signal)) {
@@ -443,6 +446,7 @@ export class DocumentTasks {
     return {
       name,
       logicalPath,
+      stagingName,
       workspaceIdentity: workspace,
       bytes,
       media,

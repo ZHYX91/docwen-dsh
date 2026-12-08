@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { attachmentChoices, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
+import { attachmentChoices, attachmentItem, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
 
@@ -42,6 +42,20 @@ test('attachment choices label same filenames by conversation order and size', (
     ['logo.png (#3)', undefined, '["d","logo.png"]'],
   ])
   assert.deepEqual(choices.map(a => a.name), attachments.map(a => a.name))
+})
+
+test('attachment selections use the admitted image MIME while retaining the original filename', () => {
+  const [choice] = attachmentChoices([{ id: 'image', name: 'scan.png', mediaType: 'image/jpeg', bytes: 80 }], en => en)
+  const selected = attachmentItem(choice)
+  assert.equal(selected.label, 'scan.png')
+  const jpeg = capability('convert.jpeg.to_pdf', [{ ...pdf, media_types: ['image/jpeg'] }])
+  const png = capability('convert.png.to_pdf', [{ ...pdf, media_types: ['image/png'] }])
+  assert.ok(compatible(jpeg, [selected]))
+  assert.ok(!compatible(png, [selected]))
+  const [job] = jobsFor(jpeg, [selected], {})
+  assert.deepEqual(JSON.parse(String(wireIntent(job.intent).body)).sources, [
+    { kind: 'attachment', attachmentId: 'image', attachmentName: 'scan.png' },
+  ])
 })
 
 test('a multi-file job observes the server file-count limit but permits independent batch jobs', () => {

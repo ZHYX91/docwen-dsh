@@ -19,6 +19,7 @@ export function mediaFor(name: string): string {
 export interface Source {
   name: string
   logicalPath?: string
+  stagingName?: string
   workspaceIdentity?: string
   media: string
   bytes: Uint8Array
@@ -42,7 +43,7 @@ export function assignInputs(
     throw new DocWenIssue('invalid_request', 'The selected files do not match the operation.')
   const names = new Set<string>()
   const reservedRoots = new Set(sources.flatMap(source => {
-    const name = source.logicalPath ?? source.name
+    const name = source.logicalPath ?? source.stagingName ?? source.name
     return isPortablePath(name) ? [name.split('/')[0].toLowerCase()] : []
   }))
   return sources.map((source, index) => {
@@ -50,7 +51,7 @@ export function assignInputs(
     if (slot.kind !== 'document' && slot.kind !== 'resource')
       throw new DocWenIssue('unsupported_operation')
     const role = text(slot.role) as Input['role']
-    let name = source.logicalPath ?? source.name
+    let name = source.logicalPath ?? source.stagingName ?? source.name
     if (source.logicalPath === undefined && isInputFilename(name) && !isPortablePath(name)) {
       const safe = name.replace(/[:<>|"*?]/gu, '_').replace(/[. ]+$/u, '')
       const extension = path.posix.extname(safe)

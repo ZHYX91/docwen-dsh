@@ -12,6 +12,7 @@ import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: '
 import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
+import { hasMarkdownCompanionFiles } from '../src/result-links.js'
 import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
 import { receiveUploads } from '../src/uploads.js'
@@ -36,11 +37,12 @@ const cap = (id: string, sources: string[], many = false) => ({
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
   convert = cap('convert.ofd.to_pdf', [OFD]),
+  jpeg = cap('convert.jpeg.to_pdf', ['image/jpeg']),
   exportWord = {
     ...cap(EXPORT, [MARKDOWN]),
     input_shape: { slots: [
       slot([MARKDOWN]),
-      { role: 'linked_resource', kind: 'resource', media_types: ['image/png'], min_items: 0 },
+      { role: 'linked_resource', kind: 'resource', media_types: ['image/png', 'image/jpeg'], min_items: 0 },
     ] },
     output_media_types: [DOCX],
     options_schema: { type: 'object', properties: { markdown_resource_bindings: { type: 'object' } }, required: [] },
@@ -107,7 +109,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
             artifact_bundle_schema: 'docwen.artifact_bundle.v3',
           })
         case 'capability/list':
-          return reply({ capabilities: [merge, convert, exportWord] })
+          return reply({ capabilities: [merge, convert, jpeg, exportWord] })
         case 'resource/list':
           return reply({ resources: [] })
         case 'task/plan':
@@ -443,6 +445,57 @@ test('preview and run disambiguate attachment filenames within the current conve
     assert.deepEqual(reads, ['one.txt', chapter, pdf, 'new.pdf'])
     assert.deepEqual(plannedInputNames, [['Chapter 1_ Draft.pdf', 'new.pdf']])
     await assert.rejects(service.run('other', request, signal), { code: 'file_not_found' })
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('normalized session image MIME controls preview and the staged extension without changing Markdown lookup', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-attachment-media-type-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const bytes = Buffer.from([255, 216, 255, 217])
+  const markdown = Buffer.from('![Scan](scan.png)')
+  const photo = { attachmentId: 'image', name: 'scan.png', mediaType: 'image/jpeg', bytes: bytes.length }
+  const note = { attachmentId: 'note', name: 'note.md', mediaType: 'application/pdf', bytes: markdown.length }
+  const unknown = { attachmentId: 'unknown', name: 'untitled', mediaType: 'image/jpeg', bytes: 0 }
+  service.ports.sessionQuery.readSession = async () => ({ events: [{
+    type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [
+      { type: 'image', attachment: photo }, { type: 'file', attachment: note }, { type: 'file', attachment: unknown },
+    ] },
+  }] })
+  service.ports.attachments.readImage = async ref => {
+    assert.equal(ref.attachmentId, photo.attachmentId)
+    return { data: bytes }
+  }
+  service.ports.attachments.readFileStream = async function* (ref) {
+    assert.equal(ref.attachmentId, note.attachmentId)
+    yield markdown
+  }
+  const endpoint = 'http://test/api/docwen-dsh?sessionId=s&action='
+  const source = (attachment: typeof photo) => ({
+    kind: 'attachment', attachmentId: attachment.attachmentId, attachmentName: attachment.name,
+  })
+  try {
+    const listed = await dispatch(new Request(endpoint + 'attachments'))
+    assert.deepEqual((await listed.json()).map(({ name, mediaType }: { name: string; mediaType: string }) => [name, mediaType]), [
+      ['scan.png', 'image/jpeg'], ['note.md', MARKDOWN], ['untitled', 'application/octet-stream'],
+    ])
+    const preview = await dispatch(new Request(endpoint + 'source-preview&' + new URLSearchParams(source(photo))))
+    assert.equal(preview.status, 200)
+    assert.equal(preview.headers.get('Content-Type'), 'image/jpeg')
+    assert.match(preview.headers.get('Content-Disposition') ?? '', /scan\.png$/u)
+    assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes)
+
+    const converted = await service.run('s', { action: 'process', capabilityId: jpeg.capability_id, sources: [source(photo)] }, signal)
+    assert.equal(converted.label, photo.name)
+    await service.run('s', { action: 'process', capabilityId: jpeg.capability_id,
+      sources: [{ ...source(photo), logicalPath: 'chosen/scan.png' }] }, signal)
+    await service.run('s', { action: 'process', capabilityId: EXPORT, sources: [source(note), source(photo)] }, signal)
+    assert.deepEqual(plannedInputNames, [['scan.jpeg'], ['chosen/scan.png'], ['note.md', 'images/asset-2.jpeg']])
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -1148,7 +1201,7 @@ test('archives verified members under their original relative names, with no suc
     const signal = new AbortController().signal
     const native = await service.delivery('s', id, signal)
     assert.deepEqual(native.map(file => path.basename(file.path)), ['note.md'])
-    assert.match(native[0].description, /Markdown has linked images.*Saved results in the DocWen panel, select Download all files \(ZIP\) next to the Markdown filename/u)
+    assert.match(native[0].description, /Markdown result includes other files.*Saved results in the DocWen panel, select Download all files \(ZIP\) next to the Markdown filename/u)
     const converted = await service.run('s', { action: 'process', capabilityId: EXPORT,
       sources: [{ kind: 'result', resultId: id, artifactId: 'note' }] }, signal)
     assert.deepEqual(plannedInputNames, [['note.md', 'images/asset-2.png']])
@@ -1166,6 +1219,55 @@ test('archives verified members under their original relative names, with no suc
     const controller = new AbortController()
     controller.abort()
     assert.equal((await dispatch(new Request(endpoint, { signal: controller.signal }))).status, 499)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an OCR Markdown result includes its related fragment and image in the complete download', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-ocr-markdown-archive-'))
+  const { service } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const { unzipSync, strFromU8 } = await import('fflate')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  try {
+    const id = randomUUID()
+    const staged = await service.store.staging('s')
+    const folder = path.join(staged, 'files')
+    const main = { id: 'main', path: 'report.md', kind: 'document' as const, media: MARKDOWN, data: '[Page 1](pages/page-01.md)' }
+    const page = { id: 'page', path: 'pages/page-01.md', kind: 'fragment' as const, media: MARKDOWN, data: '![Scan](images/page-01.png)' }
+    const image = { id: 'image', path: 'pages/images/page-01.png', kind: 'resource' as const, media: 'image/png', data: 'scan bytes' }
+    const members = [main, page, image]
+    await mkdir(path.join(folder, 'pages', 'images'), { recursive: true })
+    for (const member of members) await writeFile(path.join(folder, member.path), member.data)
+    await service.store.publish('s', staged, {
+      id, primary: main.id, label: 'OCR Report', created: new Date().toISOString(), warnings: [],
+      files: members.map(({ data, ...file }) => ({ ...file, bytes: Buffer.byteLength(data), sha256: hash(data) })),
+      entries: [{ artifact_id: main.id, role: 'primary', ordinal: 0, preferred: true }],
+      relations: [
+        { type: 'fragment_of', role: 'ocr_page', source_artifact_id: page.id, target_artifact_id: main.id, ordinal: 0,
+          page_fragment: { fragment_kind: 'page', page_index: 1, page_count: 1, ocr_status: 'success' } },
+        { type: 'resource_of', role: 'image', source_artifact_id: image.id, target_artifact_id: page.id,
+          page_resource: { source_page: 1 } },
+      ],
+    }, signal)
+    const saved = (await service.store.get('s', id)).result
+    assert.ok(hasMarkdownCompanionFiles(saved))
+    assert.ok(!hasMarkdownCompanionFiles({ ...saved, files: saved.files.slice(0, 1), relations: [] }))
+    assert.ok(!hasMarkdownCompanionFiles({ ...saved, relations: [
+      { type: 'derived_from', role: 'original', source_artifact_id: page.id, target_artifact_id: main.id },
+    ] }))
+
+    const delivered = await service.delivery('s', id, signal)
+    assert.deepEqual(delivered.map(file => path.basename(file.path)), [main.path])
+    assert.match(delivered[0].description, /Markdown result includes other files.*Download all files \(ZIP\)/u)
+    const archive = await dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=archive&resultId=' + id))
+    assert.equal(archive.status, 200)
+    const entries = unzipSync(new Uint8Array(await archive.arrayBuffer()))
+    assert.deepEqual(Object.keys(entries), members.map(member => member.path))
+    for (const member of members) assert.equal(strFromU8(entries[member.path]), member.data)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

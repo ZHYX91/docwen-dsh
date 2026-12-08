@@ -6,7 +6,7 @@ import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, hasUnconfirmedJobs, isRunConnectionIssue, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
-import { hasLinkedMarkdownImages } from './result-links.js'
+import { hasMarkdownCompanionFiles } from './result-links.js'
 
 export const name = 'docwen-dsh-client'
 export const inject = ['slots', 'locale', 'remote']
@@ -254,10 +254,10 @@ function ResultRow({ binding, result, inputActions, t }: {
   const images = result.files.filter(f => ['image/png','image/jpeg','image/gif','image/webp','image/bmp'].includes(f.media))
   const image = images.find(f => f.id === imageId)
   const timestamp = resultTime(result.created, t)
-  const linkedMarkdown = hasLinkedMarkdownImages(result)
+  const markdownWithCompanions = hasMarkdownCompanionFiles(result)
   const archive = <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
   return <li>
-    {primary ? <>{linkedMarkdown
+    {primary ? <>{markdownWithCompanions
       ? <><span style={{ overflowWrap: 'anywhere' }}>{primary.path}</span> · {archive}</>
       : <Download binding={binding} result={result} file={primary}/>}
       {timestamp && <> · <time dateTime={result.created}>{timestamp}</time></>}{' '}
@@ -269,10 +269,10 @@ function ResultRow({ binding, result, inputActions, t }: {
       <button type="button" onClick={() => setConfirm(false)}>{t('Keep','保留')}</button></p>}
     {expanded && primary && <div>
       <p>{savedResultTitle(result.label, t)}</p>
-      {!linkedMarkdown && archive}
+      {!markdownWithCompanions && archive}
       {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}>
         <Download binding={binding} result={result} file={f}
-          label={linkedMarkdown && f.id === primary.id ? t('Download Markdown only', '仅下载 Markdown') : undefined}/>
+          label={markdownWithCompanions && f.id === primary.id ? t('Download Markdown only', '仅下载 Markdown') : undefined}/>
       </li>)}</ul>}
       {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}
         index={sectionIndex} select={sectionIndex => binding.updateResultView(result.id, { sectionIndex })}/>}

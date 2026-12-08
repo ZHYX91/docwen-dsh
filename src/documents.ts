@@ -7,7 +7,7 @@ import { toString as markdownText } from 'mdast-util-to-string'
 import type { Nodes } from 'mdast'
 import { DocWenIssue } from './issues.js'
 import { IMAGE_TYPES } from './media.js'
-import { DOCX, MARKDOWN, object, objects, text, type Input } from './machine.js'
+import { DOCX, object, objects, text, type Input } from './machine.js'
 
 export { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
 import { MAX_RESULT } from './limits.js'
