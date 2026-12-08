@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { attachmentChoices, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
+import { attachmentChoices, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
 
 
@@ -85,6 +85,9 @@ test('same-named saved files keep distinct localized option and selection labels
   ]
   const english = (en: string) => en
   const chinese = (_en: string, zh: string) => zh
+  const labels = [...results.map(saved => saved.label), 'Conversation replies', 'report.docx']
+  assert.deepEqual(labels.map(label => savedResultTitle(label, english)), labels)
+  assert.deepEqual(labels.map(label => savedResultTitle(label, chinese)), ['会话回复', '会话回复', '合编会话回复', 'report.docx'])
   const choices = results.map(saved => savedFileOption(saved, saved.files[0], english))
   const items = choices.map(({ value }) => {
     const [resultId, artifactId] = JSON.parse(value)

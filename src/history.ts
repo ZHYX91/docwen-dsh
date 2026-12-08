@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
 import { DocWenIssue } from './issues.js'
+import { MAX_DOCUMENT } from './limits.js'
 import { object, objects, text } from './machine.js'
 import { attachmentKey, isInputFilename, isRelativeWorkspacePath } from './task-request.js'
 
@@ -194,8 +195,6 @@ interface ResolvedImage {
   media: string
 }
 
-const MAX_IMAGE = 16 * 1024 * 1024
-
 export function relativeImagePath(url: string): string {
   // A URI scheme belongs to the authored URL. A percent-encoded colon in a filename does not.
   if (/^[a-z][a-z\d+.\-]*:/iu.test(url)) throw new DocWenIssue('linked_image_unavailable')
@@ -209,17 +208,16 @@ export function relativeImagePath(url: string): string {
 
 export async function replyImages(
   markdown: string, refs: Json[], store: ImageStore, files: WorkspaceFiles,
-  scope: WorkspaceScope, signal: AbortSignal,
+  scope: WorkspaceScope, budget: { images: number; bytes: number }, signal: AbortSignal,
 ): Promise<ResolvedImage[]> {
-  const targets = imageTargets(markdown)
-  if (targets.length > 32) throw new Error('The reply exceeds the limit of 32 referenced images.')
-  if (!targets.length) return []
+  const targets = new Map(imageTargets(markdown).map(({ token, url }) => [token, url]))
+  if (targets.size > budget.images) throw new DocWenIssue('input_too_large')
   const api = pathApi(scope.workspaceRoot)
-  const byToken = new Map<string, ResolvedImage>()
-  let total = 0
-  for (const { token, url } of targets) {
-    if (byToken.has(token)) continue
+  const images: ResolvedImage[] = []
+  let remaining = budget.bytes
+  for (const [token, url] of targets) {
     signal.throwIfAborted()
+    const limit = Math.min(MAX_DOCUMENT, remaining)
     let raw = url
     const scoping = `dsh-resource://file/session/${scope.sessionId}/`
     if (raw.startsWith(scoping)) raw = raw.slice(scoping.length)
@@ -238,33 +236,28 @@ export async function replyImages(
     })
     let media: string
     let bytes: Uint8Array
-    if (ref) {
-      media = text(ref.mediaType)
-      if (!IMAGE_MEDIA.has(media) || typeof ref.bytes !== 'number' || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0 || ref.bytes > MAX_IMAGE) {
-        throw new Error('A referenced conversation attachment is not a supported image.')
-      }
-      try {
+    try {
+      if (ref) {
+        media = text(ref.mediaType)
+        if (!IMAGE_MEDIA.has(media) || typeof ref.bytes !== 'number' || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0)
+          throw new DocWenIssue('linked_image_unavailable')
+        if (ref.bytes > limit) throw new DocWenIssue('input_too_large')
         bytes = (await store.readImage(ref, signal)).data
-      } catch {
-        signal.throwIfAborted()
-        throw new DocWenIssue('linked_image_unavailable')
-      }
-      if (bytes.byteLength !== ref.bytes) throw new DocWenIssue('linked_image_unavailable')
-    } else {
-      if (attachmentId !== undefined) throw new DocWenIssue('linked_image_unavailable')
-      media = IMAGE_TYPES[api.extname(raw).toLowerCase()]
-      if (!media) throw new Error(`An image uses an unsupported format: ${url.slice(0, 150)}`)
-      try {
-        const snapshot = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal, canonical !== null)
+        if (bytes.byteLength !== ref.bytes) throw new DocWenIssue('linked_image_unavailable')
+      } else {
+        if (attachmentId !== undefined) throw new DocWenIssue('linked_image_unavailable')
+        media = IMAGE_TYPES[api.extname(raw).toLowerCase()]
+        if (!media) throw new DocWenIssue('linked_image_unavailable')
+        const snapshot = await readWorkspaceFile(files, scope, raw, limit, signal, canonical !== null)
         bytes = snapshot.bytes
-      } catch {
-        signal.throwIfAborted()
-        throw new DocWenIssue('linked_image_unavailable')
       }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof DocWenIssue && error.code === 'input_too_large') throw error
+      throw new DocWenIssue('linked_image_unavailable')
     }
-    total += bytes.length
-    if (total > 64 * 1024 * 1024) throw new Error('The reply’s images exceed the total size limit.')
-    byToken.set(token, { token, bytes, media })
+    remaining -= bytes.byteLength
+    images.push({ token, bytes, media })
   }
-  return [...byToken.values()]
+  return images
 }

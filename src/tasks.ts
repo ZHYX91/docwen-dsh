@@ -470,39 +470,42 @@ export class DocumentTasks {
     )
       throw new Error('Choose one or more distinct completed replies.')
     const events = await this.events(id)
+    const replies = ids.map(messageId => completedReply(events, messageId))
+    const separator = '\n\n---\n\n'
+    const separatorBytes = (replies.length - 1) * Buffer.byteLength(separator)
+    const replyBytes = replies.reduce((sum, reply) => sum + Buffer.byteLength(reply.markdown), separatorBytes)
+    if (replyBytes > MAX_DOCUMENT) throw new DocWenIssue('input_too_large')
     const parts: string[] = [],
       images: Source[] = [],
       bindings: Json[] = []
-    let total = 0
-    for (const messageId of ids) {
-      const { markdown, refs } = completedReply(events, messageId)
-      total += Buffer.byteLength(markdown)
-      if (total > MAX_RESULT) throw new Error('The selected replies exceed the size limit.')
+    let imageBytes = 0
+    let boundBytes = separatorBytes
+    for (const { markdown, refs } of replies) {
       const resolved = await replyImages(
         markdown,
         refs,
         this.ports.attachments,
         this.ports.workspaceFiles,
         scope,
+        { images: MAX_FILES_PER_TASK - 1 - images.length, bytes: MAX_RESULT - replyBytes - imageBytes },
         signal,
       )
       const replacements = new Map<string, string>()
       for (const image of resolved) {
         const ext = Object.keys(IMAGE_TYPES).find((k) => IMAGE_TYPES[k] === image.media)
-        if (!ext || images.length >= 64)
-          throw new Error('Too many referenced images or an unsupported image type.')
-        total += image.bytes.length
-        if (total > MAX_RESULT) throw new Error('The selected replies and images exceed the size limit.')
+        if (!ext) throw new DocWenIssue('linked_image_unavailable')
+        imageBytes += image.bytes.byteLength
         const name = `images/image-${images.length + 1}${ext}`
         replacements.set(image.token, name)
         images.push({ name, bytes: image.bytes, media: image.media, role: 'linked_resource' })
       }
       const bound = bindImagePaths(markdown, replacements)
+      boundBytes += Buffer.byteLength(bound.markdown)
+      if (boundBytes > MAX_DOCUMENT || boundBytes + imageBytes > MAX_RESULT) throw new DocWenIssue('input_too_large')
       parts.push(bound.markdown)
       bindings.push(...bound.images)
     }
-    const bytes = Buffer.from(parts.join('\n\n---\n\n'))
-    if (bytes.length > MAX_DOCUMENT) throw new Error('The combined Markdown exceeds the document size limit.')
+    const bytes = Buffer.from(parts.join(separator))
     return {
       sources: [{ name: 'Conversation.md', bytes, media: MARKDOWN, role: 'source' }, ...images],
       bindings: bindings.length ? { authored_sha256: hash(bytes), images: bindings } : undefined,

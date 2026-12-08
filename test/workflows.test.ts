@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { PassThrough } from 'node:stream'
 import { collectBundle, hash, imageTargets, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
+import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
 import { bindImagePaths } from '../src/inputs.js'
 import { IMPORT, MARKDOWN, runMachine } from '../src/machine.js'
 
@@ -61,6 +62,7 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
 test('selects an immutable conversation image and a bounded workspace image independently', async () => {
   const scope = { workspaceRoot: '/projects/current', sessionId: 'session' }
   const signal = new AbortController().signal
+  const budget = { images: MAX_FILES_PER_TASK - 1, bytes: MAX_RESULT }
   const store = {
     imageHostPath: () => '/attachments/example.png',
     readImage: async () => ({ data: Buffer.from('stored') }),
@@ -73,10 +75,58 @@ test('selects an immutable conversation image and a bounded workspace image inde
     readBytes: async () => ({ ...stat, offset: 0, eof: true, data: bytes }),
   }
   const refs = [{ attachmentId: 'stored', mediaType: 'image/png', bytes: 6 }]
-  const actual = await replyImages('![Stored](dsh-attachment:stored)\n![Workspace](workspace.png)', refs, store, files, scope, signal)
+  const actual = await replyImages('![Stored](dsh-attachment:stored)\n![Workspace](workspace.png)', refs, store, files, scope, budget, signal)
   assert.deepEqual(actual.map(image => Buffer.from(image.bytes).toString()), ['stored', 'workspace'])
-  await assert.rejects(replyImages('![](../other.png)', refs, store, files, scope, signal), { code: 'linked_image_unavailable' })
-  await assert.rejects(replyImages('![](https://example.com/remote.png)', refs, store, files, scope, signal), { code: 'linked_image_unavailable' })
+  await assert.rejects(replyImages('![](../other.png)', refs, store, files, scope, budget, signal), { code: 'linked_image_unavailable' })
+  await assert.rejects(replyImages('![](https://example.com/remote.png)', refs, store, files, scope, budget, signal), { code: 'linked_image_unavailable' })
+})
+
+test('reply images use the shared input limits for metadata, aggregate bytes and selected file count', async () => {
+  const scope = { workspaceRoot: '/workspace', sessionId: 's' }
+  const signal = new AbortController().signal
+  const data = new Uint8Array(20 * 1024 * 1024)
+  let attachmentReads = 0
+  let workspaceReads = 0
+  let workspaceBytes = data.byteLength
+  const store = {
+    imageHostPath: () => undefined,
+    readImage: async () => { attachmentReads++; return { data } },
+  }
+  const files = {
+    scopeOf: async () => scope,
+    stat: async (_scope: typeof scope, file: string) => ({ absolutePath: file, version: 'v', bytes: workspaceBytes }),
+    readBytes: async (_scope: typeof scope, file: string) => {
+      workspaceReads++
+      return { absolutePath: file, version: 'v', offset: 0, eof: true, data }
+    },
+  }
+  const ref = { attachmentId: 'stored', mediaType: 'image/png', bytes: data.byteLength }
+  const native = '![](dsh-attachment:stored)'
+  const workspace = '![](figure.png)'
+  const budget = { images: MAX_FILES_PER_TASK - 1, bytes: MAX_RESULT }
+
+  const accepted = await replyImages([native, workspace, native].join('\n'), [ref], store, files, scope,
+    { ...budget, images: 2 }, signal)
+  assert.deepEqual(accepted.map(image => image.bytes.byteLength), [data.byteLength, data.byteLength])
+  assert.equal(attachmentReads, 1)
+  assert.equal(workspaceReads, 1)
+
+  await assert.rejects(replyImages(native, [{ ...ref, bytes: MAX_DOCUMENT + 1 }], store, files, scope, budget, signal),
+    { code: 'input_too_large' })
+  workspaceBytes = MAX_DOCUMENT + 1
+  await assert.rejects(replyImages(workspace, [], store, files, scope, budget, signal),
+    { code: 'input_too_large' })
+  await assert.rejects(replyImages(native, [ref], store, files, scope, { ...budget, images: 0 }, signal),
+    { code: 'input_too_large' })
+  assert.equal(attachmentReads, 1)
+  assert.equal(workspaceReads, 1)
+
+  workspaceBytes = data.byteLength
+  await assert.rejects(replyImages(native + '\n' + workspace, [ref], store, files, scope,
+    { ...budget, bytes: 2 * data.byteLength - 1 }, signal), { code: 'input_too_large' })
+  assert.equal(attachmentReads, 2)
+  assert.equal(workspaceReads, 1)
+  await assert.rejects(replyImages(native, [], store, files, scope, budget, signal), { code: 'linked_image_unavailable' })
 })
 
 test('collects a Markdown bundle with relative media and detects tampering before serving it', async () => {

@@ -79,6 +79,12 @@ export function attachmentChoices(attachments: Attachment[], t: Text) {
     return { ...attachment, value: attachmentKey(id, name), label }
   })
 }
+export function savedResultTitle(label: string, t: Text): string {
+  if (label === 'Conversation reply') return t(label, '会话回复')
+  if (label === 'Conversation replies') return t(label, '合编会话回复')
+  return label
+}
+
 const resultTimeOptions: Intl.DateTimeFormatOptions = {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',

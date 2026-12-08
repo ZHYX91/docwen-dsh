@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { DocumentSection, Result, ResultFile } from './documents.js'
-import { api, available, EXPORT, json, resultItem, resultTime, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
+import { api, available, EXPORT, json, resultItem, resultTime, savedResultTitle, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, hasUnconfirmedJobs, SessionBinding } from './client-session.js'
@@ -262,7 +262,7 @@ function ResultRow({ binding, result, inputActions, t }: {
       <button type="button" onClick={() => { setConfirm(false); void binding.remove(result.id) }}>{t('Delete result', '确认删除')}</button>{' '}
       <button type="button" onClick={() => setConfirm(false)}>{t('Keep','保留')}</button></p>}
     {expanded && primary && <div>
-      <p>{result.label}</p>
+      <p>{savedResultTitle(result.label, t)}</p>
       <a download href={api(binding.sessionId, 'archive', { resultId: result.id })}>{t('Download all files (ZIP)','下载完整结果（ZIP）')}</a>
       {result.files.length > 1 && <ul>{result.files.map(f => <li key={f.id}><Download binding={binding} result={result} file={f}/></li>)}</ul>}
       {primary.media === 'text/markdown' && <DocumentSections binding={binding} result={result} inputActions={inputActions} t={t}

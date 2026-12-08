@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { collectBundle, hash } from '../src/documents.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
 import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
-import { MAX_PREVIEW } from '../src/limits.js'
+import { MAX_DOCUMENT, MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
@@ -673,6 +673,39 @@ test('a completed reply beyond the preview limit can export alone or in a combin
       // The test subprocess copies its staging input into the synthetic output.
       assert.equal(hash(Buffer.from(await download.arrayBuffer())), hash(Buffer.from(expected)))
     }
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('reply exports reserve the whole body and enforce one image budget across replies', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-reply-input-budget-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const data = new Uint8Array(MAX_DOCUMENT)
+  const ref = { attachmentId: 'stored', mediaType: 'image/png', bytes: data.byteLength }
+  const ids = ['first', 'second', 'third']
+  let reads = 0
+  service.ports.attachments.readImage = async () => { reads++; return { data } }
+  service.ports.sessionQuery.readSession = async () => ({ events: [
+    { type: 'turn/start' },
+    { type: 'user/message', surfaceOp: 'append',
+      data: { source: { kind: 'user' }, content: [{ type: 'image', attachment: ref }] } },
+    ...ids.map(id => ({ type: 'assistant/message', surfaceOp: 'append',
+      data: { message: { id, content: [{ type: 'text', text: '![Diagram](dsh-attachment:stored)' }] } } })),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  try {
+    const response = await dispatch(new Request('http://test/api/docwen-dsh?sessionId=s&action=run', {
+      method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'export', messageIds: ids }),
+    }))
+    assert.equal(response.status, 413)
+    assert.equal((await response.json()).code, 'input_too_large')
+    assert.equal(reads, 2)
+    assert.deepEqual(plannedInputNames, [])
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

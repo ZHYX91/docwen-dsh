@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { api, attachmentChoices, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, LAYOUT_MERGE, resultItem, savedFileOption, shifted, sourceSlot, workbenchOptions,
+import { api, attachmentChoices, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, LAYOUT_MERGE, resultItem, savedFileOption, savedResultTitle, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
 import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
@@ -127,7 +127,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       <button type="button" onClick={() => void binding.refreshAttachments()}>{t('Refresh attachments', '刷新附件')}</button></p>
     {results.length > 0 && <p><label>{t('Saved file', '已有结果文件')} <select aria-label={t('Saved file', '已有结果文件')} value="" onChange={e => saved(e.target.value)}>
       <option value="">{t('Choose a result…', '选择结果…')}</option>
-      {results.map(r => <optgroup key={r.id} label={r.label}>{r.files.map(f => {
+      {results.map(r => <optgroup key={r.id} label={savedResultTitle(r.label, t)}>{r.files.map(f => {
         const option = savedFileOption(r, f, t)
         return <option key={f.id} value={option.value}>{option.label}</option>
       })}</optgroup>)}</select></label></p>}
