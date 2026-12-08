@@ -74,7 +74,7 @@ export async function snapshot(
 
 type Span = { start: number; end: number }
 type ImageTarget = { token: string; url: string }
-type ImageReference = Span & { token: string; alt: string; url?: string; linkOnly?: boolean }
+type ImageReference = Span & { token: string; alt: string; url?: string; dimensions?: string; linkOnly?: boolean }
 const inlineImage = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu
 
 export function markdownImages(markdown: string, tree = fromMarkdown(markdown)): ImageReference[] {
@@ -101,28 +101,60 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
   }
   walk(tree)
 
-  // Wiki embeds use literal file paths. Inspect authored punctuation inside Markdown text blocks
-  // so Markdown escapes, code, and ordinary link syntax retain their original meaning.
-  let exclusion = 0
+  // Inspect the Core-specific syntax only in authored text, outside code and ordinary links.
+  function visibleRange() {
+    let exclusion = 0
+    return (start: number, end: number, blockStart: number) => {
+      while (excluded[exclusion]?.end <= start) exclusion++
+      if (excluded[exclusion]?.start < end) return false
+      let escape = start
+      while (escape > blockStart && markdown[escape - 1] === '\\') escape--
+      return (start - escape) % 2 === 0
+    }
+  }
+  const wikiVisible = visibleRange()
+  const sizedVisible = visibleRange()
   for (const block of blocks) {
     const text = markdown.slice(block.start, block.end)
     for (const match of text.matchAll(/(!?)\[\[([^[\]|\x00-\x1f]+)(?:\|([^[\]\x00-\x1f]*))?\]\]/gu)) {
       const [token, embedded, target, label] = match
       const start = block.start + match.index
       const end = start + token.length
-      while (excluded[exclusion]?.end <= start) exclusion++
-      if (excluded[exclusion]?.start < end) continue
-      let escape = start
-      while (escape > block.start && markdown[escape - 1] === '\\') escape--
-      if ((start - escape) % 2 !== 0 || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
+      if (!wikiVisible(start, end, block.start) || /^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.-]*:[\\/]{2})/iu.test(target)) continue
       if (inlineImage.test(target)) {
         images.push({ start, end, token, alt: label ?? '', url: target, ...(!embedded && { linkOnly: true }) })
         continue
       }
-      if (!embedded || label !== undefined) continue
+      if (!embedded) continue
+      const fields = label?.split('|') ?? []
+      const size = /^(\d+)(?:x(\d*))?$/u.exec(fields.at(-1)?.trim() ?? '')
       const relative = target.replaceAll('\\', '/')
       if (!Object.hasOwn(IMAGE_TYPES, path.posix.extname(relative).toLowerCase())) continue
-      images.push({ start, end, token, alt: '', url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/') })
+      const alt = (size ? fields.slice(0, -1).join('|') : label ?? '').trim()
+      images.push({ start, end, token, alt,
+        url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/'),
+        ...(size && { dimensions: size[1] + 'x' + (size[2] ?? '') }) })
+    }
+    let opening: number | undefined
+    for (const match of text.matchAll(/!\[|[ \t]+=[ \t]*(\d*)x(\d*)[ \t]*\)|[\r\n]/gu)) {
+      if (match[0] === '![') {
+        opening = match.index
+        continue
+      }
+      const candidate = opening
+      opening = undefined
+      if (candidate === undefined || (!match[1] && !match[2])) continue
+      const start = block.start + candidate
+      const end = block.start + match.index + match[0].length
+      if (!sizedVisible(start, end, block.start)) continue
+      // Let CommonMark read the destination and alt after masking the authored size suffix.
+      const masked = text.slice(candidate, match.index) + ' '.repeat(match[0].length - 1) + ')'
+      const paragraph = fromMarkdown(masked).children[0]
+      if (paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) continue
+      const node = paragraph.children[0]
+      if (node.type !== 'image' || node.position?.end.offset !== masked.length) continue
+      images.push({ start, end, token: markdown.slice(start, end), alt: node.alt ?? '', url: node.url,
+        dimensions: match[1] + 'x' + match[2] })
     }
   }
   return images.sort((a, b) => a.start - b.start).map(({ reference, ...image }) =>
@@ -305,10 +337,69 @@ function projectRange(markdown: string, start: number, end: number, edits: Markd
   return parts.join('')
 }
 
+function sectionNoteView(markdown: string, tree: ReturnType<typeof fromMarkdown>) {
+  const openings = new Map<number, { lead: string; lastLine: number }>()
+  for (const node of tree.children) {
+    if (node.type !== 'footnoteDefinition' || !node.position || node.position.start.column > 4) continue
+    const { start, end } = node.position
+    openings.set(start.line - 1, { lead: ' '.repeat(start.column - 1), lastLine: end.line - 1 })
+  }
+  const boundaries: MarkdownEdit[] = []
+  if (!openings.size) return { markdown, boundaries }
+  const newline = /\r\n|\r|\n/u.exec(markdown)?.[0] ?? '\n'
+  let marker: string | undefined
+  let offset = 0
+  let active: { lead: string; lastLine: number } | undefined
+  let changed = false
+  let blankBefore = false
+  const lines = markdown.split(/(?<=\n)|(?<=\r)(?!\n)/u)
+  const pieces: string[] = []
+  for (const [index, original] of lines.entries()) {
+    let line = original
+    const blank = !line.trim()
+    const opening = openings.get(index)
+    let continuation = false
+    if (active) {
+      const { lead, lastLine } = active
+      const body = line.startsWith(lead) ? line.slice(lead.length) : ''
+      const indent = /^(?:\t| {2,})/u.exec(body)?.[0]
+      continuation = opening === undefined && (blank || indent !== undefined)
+      if (continuation) {
+        if (!blank && indent && (indent === '\t' || indent.length < 4)) {
+          line = lead + '    ' + body.slice(indent.length)
+          changed ||= line !== original
+        }
+      } else {
+        if (changed || index <= lastLine) {
+          // End the parse-view note before GFM can absorb an ordinary lazy continuation.
+          while (!marker || markdown.includes(marker)) marker = '<!--docwen-section-' + randomUUID() + '-->'
+          const separator = marker + newline
+          boundaries.push({ start: offset, end: offset + separator.length, value: blankBefore ? '' : newline })
+          pieces.push(separator)
+          offset += separator.length
+        }
+        changed = false
+      }
+    }
+    if (!continuation) active = opening
+    pieces.push(line)
+    offset += line.length
+    blankBefore = blank
+  }
+  return { markdown: pieces.join(''), boundaries }
+}
+
 export function sections(markdown: string): DocumentSection[] {
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
-  const tree = fromMarkdown(markdown, noteSyntax)
+  let tree = fromMarkdown(markdown, noteSyntax)
+  const view = sectionNoteView(markdown, tree)
+  if (view.markdown !== markdown) {
+    markdown = view.markdown
+    tree = fromMarkdown(markdown, noteSyntax)
+    const boundaries = new Set(view.boundaries.map(boundary => boundary.start))
+    tree.children = tree.children.filter(node => node.type !== 'html' || !boundaries.has(node.position?.start.offset ?? -1))
+  }
   const topLevel = new Set(tree.children.map(node => node.position?.start.offset))
   // Interior definition blocks can delimit lists. Only move the terminal run of definitions per section.
   const relocated = new Set<number>()
@@ -414,7 +505,7 @@ export function sections(markdown: string): DocumentSection[] {
   }
   const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
   const mediaEdits = [...emptiedImageDefinitions, ...media.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) }))]
-  const previewEdits = [...omittedNotes, ...omittedLinks].sort(order)
+  const previewEdits = [...view.boundaries, ...omittedNotes, ...omittedLinks].sort(order)
   const draftEdits = [...previewEdits, ...mediaEdits].sort(order)
   const noteDraftEdits = [...omittedLinks, ...mediaEdits].sort(order)
   const newline = /\r\n|\r|\n/u.exec(markdown)?.[0] ?? '\n'
@@ -425,9 +516,9 @@ export function sections(markdown: string): DocumentSection[] {
   function standaloneNote(note: FootnoteDefinition, imagesVisible: boolean) {
     let cached = nestedContent.get(imagesVisible)
     if (!cached) {
-      // Carry Wiki images and original note spellings through CommonMark serialization unchanged.
+      // Carry Core image syntax and original note spellings through CommonMark serialization unchanged.
       const tokens = [...notes.filter(value => !value.definition),
-        ...images.filter(image => image.token.startsWith('![[') || image.token.startsWith('[['))]
+        ...images.filter(image => image.dimensions !== undefined || image.token.startsWith('![[') || image.token.startsWith('[['))]
       let prefix: string
       do { prefix = 'DocWenInline' + randomUUID().replaceAll('-', '') } while (markdown.includes(prefix))
       const protectedEdits = tokens.map(({ start, end }, i) => ({ start, end, value: prefix + i + 'Z' }))

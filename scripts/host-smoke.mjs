@@ -406,6 +406,11 @@ async function verifyHost({
   const combinedWord = unzipSync(new Uint8Array(combinedBytes))
   const combinedDocument = strFromU8(combinedWord['word/document.xml'])
   assert.match(combinedDocument, /First combined reply[\s\S]*Second combined reply/u)
+  const drawingSizes = [...combinedDocument.matchAll(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/gu)]
+    .map(([, width, height]) => [Number(width) / 9525, Number(height) / 9525])
+  assert.deepEqual(drawingSizes, [[30, 15], [20, 10]], 'Keep both authored image sizes')
+  assert.match(combinedDocument, /descr="Markdown chart"/u)
+  assert.match(combinedDocument, /descr="Wiki chart"/u)
   const combinedLinks = strFromU8(combinedWord['word/_rels/document.xml.rels'])
   assert.match(combinedLinks, /example\.invalid\/docwen-first/u)
   assert.match(combinedLinks, /example\.invalid\/docwen-second/u)
@@ -441,8 +446,9 @@ async function verifyHost({
   console.log('Draft sections kept their own footnotes, and the saved Markdown retained both definitions.')
 
   const authored = [
-    '# 1. Scope', '', 'Read [the report][target].', '',
+    '# 1. Scope', '', 'Read [the report][target] for this note.[^1]', '',
     '# 2. Findings', '', 'These details have no link.', '',
+    '[^1]: Scope note first paragraph.', '', '  Scope note continuation with [the source][target].', '',
     '[target]: https://example.invalid/report',
   ].join('\n')
   const numbering = new FormData()
@@ -462,7 +468,8 @@ async function verifyHost({
   const findings = numberedSections.find(section => section.title?.includes('Findings'))
   assert.ok(scope && findings)
   assert.match(scope.draftMarkdown ?? scope.markdown, /\[the report\]\[target\][\s\S]*\[target\]: https:\/\/example\.invalid\/report/u)
-  assert.doesNotMatch(findings.draftMarkdown ?? findings.markdown, /example\.invalid\/report/u)
+  assert.match(scope.draftMarkdown ?? scope.markdown, /Scope note continuation with \[the source\]\[target\]/u)
+  assert.doesNotMatch(findings.draftMarkdown ?? findings.markdown, /example\.invalid\/report|Scope note continuation/u)
   console.log('A selected section kept its reference-style link after changing Markdown heading numbering.')
   const missingImageForm = new FormData()
   missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')

@@ -810,7 +810,7 @@ test('multipart basenames remain distinct in Markdown and support standard escap
   }
 })
 
-test('reply and Markdown conversions resolve URI path decorations without losing literal filename characters', async () => {
+test('reply and Markdown conversions preserve image sizes while resolving URI path decorations', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-uri-paths-'))
   const { service, plannedInputNames } = harness(root, 'ok')
   const { routeHandler } = await import('../src/host.js')
@@ -824,10 +824,10 @@ test('reply and Markdown conversions resolve URI path decorations without losing
     ['/workspace/images/Wiki #?.png', Buffer.from('wiki')],
   ])
   let markdown = Buffer.from([
-    '![Center](images/cover.png#center)',
+    '![Center](images/cover.png#center =30x15)',
     '![Width](images/chart.png?width=640#caption)',
     '![Literal](images/Scan%23Q%3F.png?cache=1)',
-    '![[images/Wiki #?.png]]',
+    '![[images/Wiki #?.png|Wiki alt|20x10]]',
   ].join('\n'))
   const reads: string[] = []
   const stat = (file: string) => {
@@ -866,7 +866,9 @@ test('reply and Markdown conversions resolve URI path decorations without losing
         ? 'images/asset-' + (i + 2) + '.png' : 'images/image-' + (i + 1) + '.png')
       assert.deepEqual(plannedInputNames.at(-1), [action === 'process' ? 'note.md' : 'Conversation.md', ...assets])
       const word = await service.store.read('s', result.id, result.primary, signal)
-      const rendered = ['Center', 'Width', 'Literal', ''].map((alt, i) => '![' + alt + '](' + assets[i] + ')').join('\n')
+      const sizes = [' =30x15', '', '', ' =20x10']
+      const rendered = ['Center', 'Width', 'Literal', 'Wiki alt']
+        .map((alt, i) => '![' + alt + '](' + assets[i] + sizes[i] + ')').join('\n')
       assert.equal(word.bytes.toString(), rendered + 'coverchartescapedwiki')
     }
 

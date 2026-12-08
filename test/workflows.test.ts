@@ -62,6 +62,32 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
   ])
 })
 
+test('retains supported image dimensions and text when binding or quoting a section', () => {
+  const wiki = '![[images/Chart 100%.png|Chart|20x10]]'
+  const width = '![[plot.png|12x]]'
+  const caption = '![[caption.png|Label|details]]'
+  const sized = '![Reading](<figures/a b.png> =30x15)'
+  const height = '![Tall](tall.png =x9)'
+  const literals = ['`![Code](hidden.png =2x9)`', '\\![Escaped](hidden.png =2x9)',
+    '[Ordinary](hidden.png =2x9)', '<!-- ![[hidden.png|2x9]] -->',
+    '```md\n![[hidden.png|2x9]]\n```']
+  const markdown = [wiki, width, sized, height, caption, ...literals].join('\n\n')
+  assert.deepEqual(imageTargets(markdown), [
+    { token: wiki, url: 'images/Chart%20100%25.png' }, { token: width, url: 'plot.png' },
+    { token: sized, url: 'figures/a b.png' }, { token: height, url: 'tall.png' },
+    { token: caption, url: 'caption.png' },
+  ])
+  const aliases = [wiki, width, sized, height, caption].map((token, index) => [token, 'images/' + index + '.png'] as const)
+  const rendered = ['![Chart](images/0.png =20x10)', '![](images/1.png =12x)',
+    '![Reading](images/2.png =30x15)', '![Tall](images/3.png =x9)', '![Label|details](images/4.png)']
+  assert.deepEqual(bindImagePaths(markdown, new Map(aliases)), {
+    markdown: [...rendered, ...literals].join('\n\n'),
+    images: rendered.map((authored_token, index) => ({ authored_token, logical_path: 'images/' + index + '.png' })),
+  })
+  assert.deepEqual(sections(markdown), [{ label: 'entire', markdown,
+    draftMarkdown: ['Chart', '', 'Reading', 'Tall', 'Label\\|details', ...literals].join('\n\n') }])
+})
+
 test('selects an immutable conversation image and a bounded workspace image independently', async () => {
   const scope = { workspaceRoot: '/projects/current', sessionId: 'session' }
   const signal = new AbortController().signal
@@ -468,6 +494,55 @@ test('a section includes transitive notes once, even when note references form a
   assert.deepEqual(notes.map(note => note.identifier), ['audit', 'log'])
   const auditParagraph = notes[0].children.find(node => node.type === 'paragraph')
   assert.ok(auditParagraph?.children.some(node => node.type === 'footnoteReference' && node.identifier === 'log'))
+})
+
+test('section notes keep Core short and tab-indented continuations, with their links', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const markdown = [
+    '# Findings', '', 'Four rows failed.[^audit]', '', '# Sources', '', 'Unrelated source material.', '',
+    '[^audit]: Initial note.', '', '  ## Supporting detail', '', '   See the [attendance log][log]. ![Plot](plot.png =6x7)',
+    '\tSame note, tab continued.', '', '[log]: https://example.org/log',
+  ].join('\r\n')
+  const picked = sections(markdown)
+  assert.deepEqual(picked.map(section => 'title' in section ? section.title : section.label), ['Findings', 'Sources'])
+  const first = picked[0]
+  assert.match(first.markdown, /!\[Plot\]\(plot\.png =6x7\)/u)
+  assert.doesNotMatch(picked[1].markdown, /Supporting detail|attendance log|\[\^audit\]|docwen-section/u)
+  const draft = first.draftMarkdown ?? ''
+  assert.match(draft, /\[attendance log\]\[log\]\. Plot\r\n    Same note, tab continued\./u)
+  assert.doesNotMatch(draft, /\bplot\.png|docwen-section/u)
+  assert.equal(draft.replaceAll('\r\n', '').includes('\n'), false)
+  const tree = fromMarkdown(draft, opts)
+  const note = tree.children.find(node => node.type === 'footnoteDefinition')
+  assert.ok(note?.children.some(node => node.type === 'heading' && node.depth === 2))
+  assert.ok(note?.children.some(node => node.type === 'paragraph' &&
+    node.children.some(child => child.type === 'linkReference' && child.identifier === 'log')))
+  assert.equal(tree.children.find(node => node.type === 'definition')?.url, 'https://example.org/log')
+})
+
+test('short note continuations respect definition indentation and stop before ordinary prose', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const markdown = '# First\n\nA claim.[^audit]\n\n# Sources\n\n  [^audit]: Initial note.\n\n' +
+    '    Second paragraph at two spaces relative.\nOutside the note.\n\nAnother ordinary paragraph.'
+  const picked = sections(markdown)
+  assert.equal(picked[0].markdown, '# First\n\nA claim.[^audit]\n\n  [^audit]: Initial note.\n\n' +
+    '      Second paragraph at two spaces relative.')
+  const source = fromMarkdown(picked[1].markdown, opts).children.find(node => node.type === 'footnoteDefinition')
+  assert.equal(source?.children.length, 2)
+  assert.match(picked[1].markdown, /\n\nOutside the note\.\n\nAnother ordinary paragraph\.$/u)
+  assert.doesNotMatch(picked[1].markdown, /docwen-section/u)
+})
+
+test('ordinary prose after a note stays in its own section even when GFM reads it as a lazy continuation', () => {
+  const first = '# First\n\nA claim.[^audit]\n\n'
+  const second = '# Sources\n\n'
+  for (const note of ['[^audit]: Initial note.', '[^audit]: Initial note.\n    Continued note.']) {
+    const picked = sections(first + second + note + '\nOutside the note.')
+    assert.deepEqual(picked, [
+      { title: 'First', markdown: first + note },
+      { title: 'Sources', markdown: second + note + '\n\nOutside the note.' },
+    ])
+  }
 })
 
 test('only earlier replies with open top-level fences need a fence closer', () => {

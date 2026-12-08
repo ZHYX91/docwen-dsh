@@ -170,7 +170,8 @@ export function bindImagePaths(markdown: string, paths: Map<string, string>, ima
     const logical = paths.get(image.token)
     if (!logical) continue
     const alt = image.alt.replace(/[\\\[\]]/gu, value => '\\' + value)
-    const next = `![${alt}](${logical})`
+    const size = image.dimensions ? ' =' + image.dimensions : ''
+    const next = `![${alt}](${logical}${size})`
     edits.push([image.start, image.end, next])
     bindings.set(next, logical)
   }

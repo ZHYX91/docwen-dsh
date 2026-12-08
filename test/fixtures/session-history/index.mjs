@@ -106,6 +106,8 @@ export function apply(ctx) {
         const first = [
           '# First combined reply', '', '[First link][source] and a footnote.[^footnote:1]', '',
           '[source]: https://example.invalid/docwen-first', '', '[^1]: First reply note.', '',
+          '![Markdown chart](figure.png =30x15)', '',
+          '![[figure.png|Wiki chart|20x10]]', '',
           '~~~text', 'A code example with an implicit end.',
         ].join('\n')
         const second = [
