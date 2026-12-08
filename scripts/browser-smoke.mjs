@@ -397,7 +397,7 @@ async function checkBrowser(host) {
       body: JSON.stringify({ action: 'export', messageIds: [host.messageId], options: {} }),
       signal: AbortSignal.timeout(CORE_RESPONSE_TIMEOUT),
     })
-    assert.ok(response.ok(), 'External export failed')
+    assert.ok(response.ok, 'External export failed with HTTP ' + response.status)
     const external = await response.json()
     await page.locator('[data-docwen-panel] a[download][href*="resultId=' + external.id + '"]').first().waitFor()
     step = 'preserving unavailable options after catalog refresh'
