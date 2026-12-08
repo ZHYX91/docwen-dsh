@@ -413,6 +413,32 @@ async function verifyHost({
   assert.match(combinedNotes, /First reply note\./u)
   assert.match(combinedNotes, /Second reply note\./u)
   console.log('Combined Word kept each reply’s own links and footnotes, and ended the first code block before the next reply.')
+
+  const combinedImport = new FormData()
+  const combinedFilename = 'combined-replies.docx'
+  combinedImport.set('file0', new File([combinedBytes], combinedFilename, { type: docxMedia }), 'file0')
+  combinedImport.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'convert.docx.to_markdown',
+    sources: [{ kind: 'upload', field: 'file0', name: combinedFilename }],
+  }))
+  const importedCombined = await (await checked(await request(uri('run', { sessionId: combinedSessionId }, true), {
+    method: 'POST', body: combinedImport,
+  }))).json()
+  const combinedResult = { sessionId: combinedSessionId, resultId: importedCombined.id }
+  const combinedSections = await (await checked(await request(uri('sections', combinedResult)))).json()
+  const firstSection = combinedSections.find(section => section.title?.includes('First combined reply'))
+  const secondSection = combinedSections.find(section => section.title?.includes('Second combined reply'))
+  assert.ok(firstSection && secondSection)
+  const firstDraft = firstSection.draftMarkdown ?? firstSection.markdown
+  const secondDraft = secondSection.draftMarkdown ?? secondSection.markdown
+  assert.match(firstDraft, /First reply note\./u)
+  assert.doesNotMatch(firstDraft, /Second reply note\./u)
+  assert.match(secondDraft, /Second reply note\./u)
+  assert.doesNotMatch(secondDraft, /First reply note\./u)
+  const completeMarkdown = await (await checked(await request(uri('file', combinedResult)))).text()
+  assert.match(completeMarkdown, /First reply note\./u)
+  assert.match(completeMarkdown, /Second reply note\./u)
+  console.log('Draft sections kept their own footnotes, and the saved Markdown retained both definitions.')
   const missingImageForm = new FormData()
   missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')
   missingImageForm.set('intent', JSON.stringify({

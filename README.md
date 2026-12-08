@@ -32,11 +32,11 @@ Install DocWen in the environment that runs Harness, with access to the files yo
 2. Select **Export Word**. To change the template or proofreading rules, open **More options** first.
 3. When **Completed** appears, select the filename to download it. You can also return to **Saved results** in the conversation’s **DocWen** panel.
 
-To combine replies, open **Export Word…** for each reply and select **Include in combined export in the DocWen panel**. Set the order there and select **Export combined Word document**.
+To combine replies, open **Export Word…** for each reply and select **Include in combined export in the DocWen panel**. Set the order there and select **Export combined Word document**. When replies share a heading, links to that heading may appear as plain text in the combined Word file. Export the replies separately to keep their heading links.
 
 ## Choose a document section or process files
 
-- **Choose a document section.** In the DocWen panel, select **Choose a document section**. For a new Word file, add it, choose **Word → Markdown**, and select **Run**. For a document you have already converted, go straight to its saved Markdown result. Select **Open result**, pick a **Section** and select **Add section to draft**. You decide when to send the draft. This adds the section text. To include its images, select **Download all files (ZIP)** and attach the images from the ZIP to your message.
+- **Choose a document section.** In the DocWen panel, select **Choose a document section**. For a new Word file, add it, choose **Word → Markdown**, and select **Run**. For a document you have already converted, go straight to its saved Markdown result. Select **Open result**, pick a **Section** and select **Add section to draft**. You decide when to send the draft. This adds the section text and its footnotes. To include its images, select **Download all files (ZIP)** and attach the images from the ZIP to your message.
 - **Convert or process files.** Select **Convert or process files**. Add local files, files from the current project, conversation attachments or a previous result. Use **Refresh attachments** after adding an attachment to the conversation. Choose an operation offered for the files you selected. Open **More options** when you need to change the defaults.
 - **Saved results.** For Markdown results with companion files, select **Download all files (ZIP)** directly in **Saved results**. Extract the ZIP to keep the original file layout. For other results, download an individual file or open the result to download the ZIP.
 

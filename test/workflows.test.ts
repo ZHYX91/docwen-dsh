@@ -222,6 +222,33 @@ test('note aliases preserve original type prefixes and canonical Unicode IDs wit
   assert.deepEqual(isolateReplyMarkdown([invalid, 'Next']), [invalid, 'Next'])
 })
 
+test('chapter previews and drafts include only their referenced note blocks', () => {
+  const first = '# First\n\nClaim.[^1] Repeat[^1].\n\n'
+  const next = '# Next\n\nOther text and literal `[^2]` or \\[^2].\n\n'
+  const notes = '[^1]: Supporting note.\n\n    Preserved continuation.\n\n[^2]: Unrelated ![picture](ignored.png).'
+  const selected = '# First\n\nClaim.[^1] Repeat[^1].\n\n[^1]: Supporting note.\n\n    Preserved continuation.'
+  assert.deepEqual(sections(first + next + notes), [
+    { title: 'First', markdown: selected },
+    { title: 'Next', markdown: next },
+  ])
+  assert.deepEqual(sections('Claim.[^1]\n\n' + notes), [
+    { label: 'entire', markdown: 'Claim.[^1]\n\n[^1]: Supporting note.\n\n    Preserved continuation.' },
+  ])
+})
+
+test('selected notes preserve spelling, typed identity and image descriptions in the draft', () => {
+  const first = '# First\r\n\r\nClaim.[^footnote:e\u0301] End.[^endnote:1]\r\n\r\n'
+  const next = '# Next\r\n\r\nOther text.\r\n\r\n'
+  const typed = '  [^É]: Supporting ![Figure](photo.png).\r\n\r\n      More detail.'
+  const endnote = '[^endnote:1]: Endnote text.'
+  const notes = '[^1]: This bare footnote is unrelated.\r\n\r\n' + typed + '\r\n\r\n' + endnote
+  const preview = first + typed + '\r\n\r\n' + endnote
+  assert.deepEqual(sections(first + next + notes), [
+    { title: 'First', markdown: preview, draftMarkdown: preview.replace('![Figure](photo.png)', 'Figure') },
+    { title: 'Next', markdown: next },
+  ])
+})
+
 test('only earlier replies with open top-level fences need a fence closer', () => {
   const closed = '  ~~~~lang\r\ncode\r\n   ~~~~~ \t'
   const indented = '    ```Not an opening fence'

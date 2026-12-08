@@ -141,6 +141,40 @@ export function imageDescription(alt: string): string {
   return alt.replace(/[\\\x60*_{}\[\]<>#+.!|()~&=-]/gu, '\\$&')
 }
 
+const noteSyntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+type MarkdownNote = Span & { id: string; prefix: string; definition: boolean }
+
+function markdownNotes(markdown: string, tree: Nodes): MarkdownNote[] {
+  const notes: MarkdownNote[] = []
+  function add(label: string, start: number, end: number, definition: boolean) {
+    const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
+    const id = label.slice(prefix.length).normalize('NFC').toLowerCase()
+    if (id) notes.push({ start, end, id, prefix, definition })
+  }
+  function visit(node: Nodes, insideNote = false) {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start !== undefined && end !== undefined) {
+      if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && !insideNote)) {
+        const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
+        if (label) add(label[1], start, node.type === 'footnoteDefinition' ? end : start + label[0].length,
+          node.type === 'footnoteDefinition')
+      } else if (node.type === 'text' && !insideNote) {
+        // GFM leaves references with an equivalent Core spelling as text.
+        for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
+          const at = start + label.index
+          let before = at
+          while (before > start && markdown[before - 1] === '\\') before--
+          if ((at - before) % 2 === 0) add(label[1], at, at + label[0].length, false)
+        }
+      }
+    }
+    if ('children' in node) node.children.forEach(child => visit(child, insideNote || node.type === 'footnoteDefinition'))
+  }
+  visit(tree)
+  return notes
+}
+
 /** Preserve visible labels and definition destinations while giving each reply its own reference IDs. */
 export function isolateReplyMarkdown(parts: string[]): string[] {
   if (parts.length < 2) return parts
@@ -151,13 +185,10 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
   let namespace = 1
   while (occupied.has(String(namespace))) namespace++
 
-  const syntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
   return parts.map((markdown, index) => {
-    const tree = fromMarkdown(markdown, syntax)
+    const tree = fromMarkdown(markdown, noteSyntax)
     const aliases = new Map<string, string>()
     const edits: (Span & { value: string })[] = []
-    const definitions = new Set<string>()
-    const notes: (Span & { key: string; prefix: string })[] = []
     function aliasFor(key: string) {
       let alias = aliases.get(key)
       if (!alias) {
@@ -166,47 +197,29 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
       }
       return alias
     }
-    function noteAt(label: string, start: number, end: number, definition: boolean) {
-      const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
-      const id = label.slice(prefix.length).normalize('NFC').toLowerCase()
-      if (!id) return
-      const key = 'note:' + id
-      if (definition) definitions.add(key)
-      notes.push({ start, end, key, prefix })
-    }
-    function visit(node: Nodes, insideNote = false) {
+    function visit(node: Nodes) {
       const start = node.position?.start.offset
       const end = node.position?.end.offset
-      if (start !== undefined && end !== undefined) {
-        const reference = node.type === 'linkReference' || node.type === 'imageReference'
-        if (reference || node.type === 'definition') {
-          const value = `[${aliasFor('link:' + node.identifier)}]`
-          if (reference && node.referenceType === 'shortcut') {
-            edits.push({ start: end, end, value })
-          } else {
-            const token = markdown.slice(start, end)
-            const label = reference ? /\[(?:\\.|[^[\]\\])*\]$/su.exec(token) : /^\[(?:\\.|[^[\]\\])+\]/su.exec(token)
-            if (label) edits.push({ start: start + label.index, end: start + label.index + label[0].length, value })
-          }
-        } else if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && !insideNote)) {
-          const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
-          if (label) noteAt(label[1], start, start + label[0].length, node.type === 'footnoteDefinition')
-        } else if (node.type === 'text' && !insideNote) {
-          // GFM leaves references with an equivalent Core spelling as text.
-          for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
-            const at = start + label.index
-            let before = at
-            while (before > start && markdown[before - 1] === '\\') before--
-            if ((at - before) % 2 === 0) noteAt(label[1], at, at + label[0].length, false)
-          }
+      const reference = node.type === 'linkReference' || node.type === 'imageReference'
+      if (start !== undefined && end !== undefined && (reference || node.type === 'definition')) {
+        const value = `[${aliasFor('link:' + node.identifier)}]`
+        if (reference && node.referenceType === 'shortcut') {
+          edits.push({ start: end, end, value })
+        } else {
+          const token = markdown.slice(start, end)
+          const label = reference ? /\[(?:\\.|[^[\]\\])*\]$/su.exec(token) : /^\[(?:\\.|[^[\]\\])+\]/su.exec(token)
+          if (label) edits.push({ start: start + label.index, end: start + label.index + label[0].length, value })
         }
       }
-      if ('children' in node) node.children.forEach(child => visit(child, insideNote || node.type === 'footnoteDefinition'))
+      if ('children' in node) node.children.forEach(visit)
     }
     visit(tree)
+    const notes = markdownNotes(markdown, tree)
+    const definitions = new Set(notes.filter(note => note.definition).map(note => note.id))
     // Retain prefixes for Core's typed and untyped modes while keeping equivalent IDs in the same reply.
-    for (const { key, prefix, start, end } of notes) {
-      if (definitions.has(key)) edits.push({ start, end, value: `[^${prefix}${aliasFor(key)}]` })
+    for (const { id, prefix, start, end, definition } of notes) {
+      const labelEnd = definition ? start + markdown.slice(start, end).indexOf(']') + 1 : end
+      if (definitions.has(id)) edits.push({ start, end: labelEnd, value: `[^${prefix}${aliasFor('note:' + id)}]` })
     }
 
     // An EOF-terminated top-level code fence is valid alone but needs a closer before another reply.
@@ -254,10 +267,35 @@ function sectionBody(markdown: string): string {
   return afterOpening.slice(closing.index + closing[0].length).replace(/^(?:[ \t]*(?:\r\n|\n|\r))+/u, '')
 }
 
+type MarkdownEdit = Span & { value: string }
+
+function* spansBetween<T extends Span>(spans: T[], start: number, end: number) {
+  let low = 0
+  let high = spans.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (spans[middle].start < start) low = middle + 1
+    else high = middle
+  }
+  for (let i = low; i < spans.length && spans[i].start < end; i++) yield spans[i]
+}
+
+function projectRange(markdown: string, start: number, end: number, edits: MarkdownEdit[]): string {
+  let cursor = start
+  const parts: string[] = []
+  for (const edit of spansBetween(edits, start, end)) {
+    if (edit.start < cursor || edit.end > end) continue
+    parts.push(markdown.slice(cursor, edit.start), edit.value)
+    cursor = edit.end
+  }
+  parts.push(markdown.slice(cursor, end))
+  return parts.join('')
+}
+
 export function sections(markdown: string): DocumentSection[] {
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
-  const tree = fromMarkdown(markdown)
+  const tree = fromMarkdown(markdown, noteSyntax)
   const draftEdits: (Span & { alt: string })[] = markdownImages(markdown, tree)
   function removeInlineMedia(node: Nodes) {
     const start = node.position?.start.offset
@@ -283,20 +321,44 @@ export function sections(markdown: string): DocumentSection[] {
     if ('children' in node) node.children.forEach(removeInlineMedia)
   }
   removeInlineMedia(tree)
-  draftEdits.sort((left, right) => left.start - right.start || right.end - left.end)
-  let nextEdit = 0
+  const notes = markdownNotes(markdown, tree)
+  const topLevel = new Set(tree.children.filter(node => node.type === 'footnoteDefinition')
+    .map(node => node.position?.start.offset))
+  const definitions = new Map<string, Span>()
+  const omitted: MarkdownEdit[] = []
+  for (const note of notes) {
+    if (!note.definition || !topLevel.has(note.start)) continue
+    const start = Math.max(markdown.lastIndexOf('\n', note.start - 1), markdown.lastIndexOf('\r', note.start - 1)) + 1
+    const blankLines = /^(?:[ \t]*(?:\r\n|\r|\n))*/u.exec(markdown.slice(note.end))?.[0].length ?? 0
+    omitted.push({ start, end: note.end + blankLines, value: '' })
+    const key = note.prefix.toLowerCase() + note.id
+    if (!definitions.has(key)) definitions.set(key, { start, end: note.end })
+  }
+  const references = notes.filter(note => !note.definition)
+  const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
+  const mediaEdits = draftEdits.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) })).sort(order)
+  const bodyEdits = [...omitted, ...mediaEdits].sort(order)
+  const newline = /\r\n|\r|\n/u.exec(markdown)?.[0] ?? '\n'
   const content = (start: number, end: number) => {
-    const section = markdown.slice(start, end)
-    if (!draftEdits[nextEdit] || draftEdits[nextEdit].start >= end) return { markdown: section }
-    const parts: string[] = []
-    let cursor = start
-    for (let edit = draftEdits[nextEdit]; edit && edit.start < end; edit = draftEdits[++nextEdit]) {
-      if (edit.start < cursor) continue
-      parts.push(markdown.slice(cursor, edit.start), imageDescription(edit.alt))
-      cursor = edit.end
+    const selected = new Set<Span>()
+    for (const { prefix, id } of spansBetween(references, start, end)) {
+      const kind = prefix.toLowerCase()
+      const exact = definitions.get(kind + id)
+      const alias = kind === 'endnote:' ? undefined : definitions.get((kind ? '' : 'footnote:') + id)
+      const definition = exact ?? alias
+      if (definition) selected.add(definition)
     }
-    parts.push(markdown.slice(cursor, end))
-    return { markdown: section, draftMarkdown: parts.join('') }
+    const attachments = [...selected].sort(order)
+    const assemble = (body: string, noteEdits: MarkdownEdit[]) => {
+      if (!attachments.length) return body
+      const text = body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
+      const parts = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
+      return [text, ...parts].join(newline + newline)
+    }
+    const preview = assemble(projectRange(markdown, start, end, omitted), [])
+    if (!mediaEdits.length) return { markdown: preview }
+    const draft = assemble(projectRange(markdown, start, end, bodyEdits), mediaEdits)
+    return draft === preview ? { markdown: preview } : { markdown: preview, draftMarkdown: draft }
   }
   const headings = tree.children.flatMap(node => {
     if (node.type !== 'heading' || node.position?.start.offset === undefined) return []
@@ -304,7 +366,10 @@ export function sections(markdown: string): DocumentSection[] {
     const title = markdownText(node, { includeHtml: false }).trim()
     return [{ offset, title }]
   })
-  if (!headings.length) return [{ label: 'entire', ...content(0, markdown.length) }]
+  if (!headings.length) {
+    const entire = content(0, markdown.length)
+    return entire.markdown.trim() ? [{ label: 'entire', ...entire }] : []
+  }
   const intro = content(0, headings[0].offset)
   return [
     ...(intro.markdown.trim() ? [{ label: 'introduction' as const, ...intro }] : []),
