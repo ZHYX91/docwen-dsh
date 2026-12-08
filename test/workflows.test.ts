@@ -418,6 +418,58 @@ test('the chosen footnote keeps its link definitions and the draft drops image-o
   ])
 })
 
+test('a referenced note nested in a quote or list can be copied without the surrounding section', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const first = '# Findings\n\nFour rows failed.[^audit]\n\n'
+  for (const enclosing of ['> [^audit]: Derived from the attendance log.', '1. [^audit]: Derived from the attendance log.']) {
+    const sources = '# Sources\n\n' + enclosing + '\n\nUnrelated source prose.'
+    const projected = sections(first + sources)
+    assert.equal(projected[0].markdown, first + '[^audit]: Derived from the attendance log.')
+    assert.equal(projected[1].markdown, sources)
+    const output = fromMarkdown(projected[0].markdown, opts).children
+    assert.equal(output.find(node => node.type === 'footnoteDefinition')?.identifier, 'audit')
+    assert.ok(output.find(node => node.type === 'paragraph')?.children.some(node => node.type === 'footnoteReference'))
+  }
+})
+
+test('nested note copies keep their paragraphs and linked images in preview, with text only in the draft', () => {
+  const first = '# Findings\n\nFour rows failed.[^audit]\n\n'
+  const sources = [
+    '# Sources', '',
+    '> [^audit]: From the [attendance log][log]. ![Chart][chart] ![[photo.png]]',
+    '>',
+    '>     More detail.', '',
+    'Unrelated source prose.', '',
+    '[log]: https://example.org/log "Attendance"',
+    '[chart]: data:image/png;base64,AA==',
+  ].join('\n')
+  const selected = sections(first + sources)[0]
+  assert.equal(selected.markdown, first +
+    '[^audit]: From the [attendance log][log]. ![Chart][chart] ![[photo.png]]\n\n    More detail.' +
+    '\n\n[log]: https://example.org/log "Attendance"\n\n[chart]: data:image/png;base64,AA==')
+  assert.equal(selected.draftMarkdown, first +
+    '[^audit]: From the [attendance log][log]. Chart\n\n    More detail.\n\n[log]: https://example.org/log "Attendance"')
+})
+
+test('a section includes transitive notes once, even when note references form a cycle', () => {
+  const opts = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
+  const first = '# Findings\n\nFour rows failed.[^audit] More detail.[^audit]\n\n'
+  const next = '# Sources\n\nOther source material.\n\n'
+  const audit = '[^audit]: Derived from the [notes](https://example.org/notes).[^log]'
+  const log = '[^log]: Permalink and backlink to audit.[^audit]'
+  const unrelated = '[^unused]: Unrelated note.'
+  const picked = sections(first + next + [audit, log, unrelated].join('\n\n'))
+  assert.deepEqual(picked, [
+    { title: 'Findings', markdown: first + audit + '\n\n' + log },
+    { title: 'Sources', markdown: next },
+  ])
+  const nodes = fromMarkdown(picked[0].markdown, opts).children
+  const notes = nodes.filter(node => node.type === 'footnoteDefinition')
+  assert.deepEqual(notes.map(note => note.identifier), ['audit', 'log'])
+  const auditParagraph = notes[0].children.find(node => node.type === 'paragraph')
+  assert.ok(auditParagraph?.children.some(node => node.type === 'footnoteReference' && node.identifier === 'log'))
+})
+
 test('only earlier replies with open top-level fences need a fence closer', () => {
   const closed = '  ~~~~lang\r\ncode\r\n   ~~~~~ \t'
   const indented = '    ```Not an opening fence'

@@ -3,10 +3,11 @@ import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fromMarkdown } from 'mdast-util-from-markdown'
-import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
+import { gfmFootnoteFromMarkdown, gfmFootnoteToMarkdown } from 'mdast-util-gfm-footnote'
+import { toMarkdown } from 'mdast-util-to-markdown'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { toString as markdownText } from 'mdast-util-to-string'
-import type { Nodes } from 'mdast'
+import type { FootnoteDefinition, Nodes } from 'mdast'
 import { DocWenIssue } from './issues.js'
 import { IMAGE_TYPES } from './media.js'
 import { DOCX, object, objects, text, type Input } from './machine.js'
@@ -142,34 +143,35 @@ export function imageDescription(alt: string): string {
 }
 
 const noteSyntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
-type MarkdownNote = Span & { id: string; prefix: string; definition: boolean }
+type MarkdownNote = Span & { id: string; prefix: string; definition: boolean; owner?: number }
 
-function markdownNotes(markdown: string, tree: Nodes): MarkdownNote[] {
+function markdownNotes(markdown: string, tree: Nodes, includeNoteReferences = false): MarkdownNote[] {
   const notes: MarkdownNote[] = []
-  function add(label: string, start: number, end: number, definition: boolean) {
+  function add(label: string, start: number, end: number, definition: boolean, owner?: number) {
     const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
     const id = label.slice(prefix.length).normalize('NFC').toLowerCase()
-    if (id) notes.push({ start, end, id, prefix, definition })
+    if (id) notes.push({ start, end, id, prefix, definition, owner })
   }
-  function visit(node: Nodes, insideNote = false) {
+  function visit(node: Nodes, owner?: number) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && !insideNote)) {
+      const scanReferences = owner === undefined || includeNoteReferences
+      if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && scanReferences)) {
         const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
         if (label) add(label[1], start, node.type === 'footnoteDefinition' ? end : start + label[0].length,
-          node.type === 'footnoteDefinition')
-      } else if (node.type === 'text' && !insideNote) {
+          node.type === 'footnoteDefinition', owner)
+      } else if (node.type === 'text' && scanReferences) {
         // GFM leaves references with an equivalent Core spelling as text.
         for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
           const at = start + label.index
           let before = at
           while (before > start && markdown[before - 1] === '\\') before--
-          if ((at - before) % 2 === 0) add(label[1], at, at + label[0].length, false)
+          if ((at - before) % 2 === 0) add(label[1], at, at + label[0].length, false, owner)
         }
       }
     }
-    if ('children' in node) node.children.forEach(child => visit(child, insideNote || node.type === 'footnoteDefinition'))
+    if ('children' in node) node.children.forEach(child => visit(child, node.type === 'footnoteDefinition' ? start : owner))
   }
   visit(tree)
   return notes
@@ -271,6 +273,7 @@ function sectionBody(markdown: string): string {
 }
 
 type MarkdownEdit = Span & { value: string }
+type SectionNote = Span & { sourceOffset: number; relocated: boolean; nested?: FootnoteDefinition }
 type LinkOccurrence = Span & { attachedNote?: number }
 type SectionLinkDefinition = LinkOccurrence & {
   markdown: string
@@ -319,7 +322,9 @@ export function sections(markdown: string): DocumentSection[] {
     }
   }
   for (const start of terminal) relocated.add(start)
-  const media: (Span & { alt: string })[] = markdownImages(markdown, tree)
+  const images = markdownImages(markdown, tree)
+  const media: (Span & { alt: string })[] = [...images]
+  const noteNodes = new Map<number, { node: FootnoteDefinition; relocated: boolean }>()
   const links = new Map<string, SectionLinkDefinition>()
   const linkUses: (Span & { id: string; image: boolean; label: string; attachedNote?: number })[] = []
   const omittedLinks: MarkdownEdit[] = []
@@ -336,7 +341,11 @@ export function sections(markdown: string): DocumentSection[] {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      if (node.type === 'footnoteDefinition' && topLevel.has(start)) attachedNote = start
+      if (node.type === 'footnoteDefinition') {
+        const moved = relocated.has(start) || (attachedNote !== undefined && noteNodes.get(attachedNote)?.relocated === true)
+        noteNodes.set(start, { node, relocated: moved })
+        attachedNote = start
+      }
       if (node.type === 'definition') {
         const isRoot = topLevel.has(start)
         const span = isRoot ? definitionSpan(start, end) : { start, end }
@@ -379,18 +388,30 @@ export function sections(markdown: string): DocumentSection[] {
   for (const use of linkUses) {
     if (!use.image && links.get(use.id)?.dataImage) media.push({ start: use.start, end: use.end, alt: use.label })
   }
-  const notes = markdownNotes(markdown, tree)
-  const definitions = new Map<string, Span & { relocated: boolean }>()
+  const notes = markdownNotes(markdown, tree, true)
+  const definitions = new Map<string, SectionNote>()
   const omittedNotes: MarkdownEdit[] = []
+  const references: MarkdownNote[] = []
+  const noteReferences = new Map<number, MarkdownNote[]>()
   for (const note of notes) {
-    if (!note.definition || !topLevel.has(note.start)) continue
-    const span = definitionSpan(note.start, note.end)
-    const moved = relocated.has(note.start)
-    if (moved) omittedNotes.push(omittedBlock(span))
+    if (!note.definition) {
+      if (note.owner === undefined) references.push(note)
+      else {
+        const existing = noteReferences.get(note.owner)
+        if (existing) existing.push(note)
+        else noteReferences.set(note.owner, [note])
+      }
+      continue
+    }
+    const original = noteNodes.get(note.start)
+    if (!original) continue
+    const isRoot = topLevel.has(note.start)
+    const span = isRoot ? definitionSpan(note.start, note.end) : { start: note.start, end: note.end }
+    if (relocated.has(note.start)) omittedNotes.push(omittedBlock(span))
     const key = note.prefix.toLowerCase() + note.id
-    if (!definitions.has(key)) definitions.set(key, { ...span, relocated: moved })
+    if (!definitions.has(key)) definitions.set(key, { ...span, sourceOffset: note.start, relocated: original.relocated,
+      nested: isRoot ? undefined : original.node })
   }
-  const references = notes.filter(note => !note.definition)
   const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
   const mediaEdits = [...emptiedImageDefinitions, ...media.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) }))]
   const previewEdits = [...omittedNotes, ...omittedLinks].sort(order)
@@ -400,19 +421,55 @@ export function sections(markdown: string): DocumentSection[] {
   const lastBlock = tree.children.at(-1)
   const fenceStart = lastBlock?.position?.start.offset
   const fence = openTopLevelFence(markdown, lastBlock)
+  const nestedContent = new Map<boolean, { nodes: Map<string, FootnoteDefinition>; restore(text: string): string }>()
+  function standaloneNote(note: FootnoteDefinition, imagesVisible: boolean) {
+    let cached = nestedContent.get(imagesVisible)
+    if (!cached) {
+      // Carry Wiki images and original note spellings through CommonMark serialization unchanged.
+      const tokens = [...notes.filter(value => !value.definition),
+        ...images.filter(image => image.token.startsWith('![[') || image.token.startsWith('[['))]
+      let prefix: string
+      do { prefix = 'DocWenInline' + randomUUID().replaceAll('-', '') } while (markdown.includes(prefix))
+      const protectedEdits = tokens.map(({ start, end }, i) => ({ start, end, value: prefix + i + 'Z' }))
+      const edits = (imagesVisible ? protectedEdits : [...mediaEdits, ...protectedEdits]).sort(order)
+      const prepared = projectRange(markdown, 0, markdown.length, edits)
+      const nodes = new Map<string, FootnoteDefinition>()
+      function collect(node: Nodes) {
+        if (node.type === 'footnoteDefinition' && !nodes.has(node.identifier)) nodes.set(node.identifier, node)
+        if ('children' in node) node.children.forEach(collect)
+      }
+      collect(fromMarkdown(prepared, noteSyntax))
+      const placeholder = new RegExp(prefix + '(\\d+)Z', 'gu')
+      cached = { nodes, restore: text => text.replace(placeholder, (_match, i: string) => {
+        const token = tokens[Number(i)]
+        return markdown.slice(token.start, token.end)
+      }) }
+      nestedContent.set(imagesVisible, cached)
+    }
+    const projected = cached.nodes.get(note.identifier)
+    if (!projected) return ''
+    return cached.restore(toMarkdown({ type: 'root', children: [projected] }, { extensions: [gfmFootnoteToMarkdown()] })
+      .trimEnd()).replaceAll('\n', newline)
+  }
   const content = (start: number, end: number) => {
     const within = (span: Span) => span.start >= start && span.end <= end
     const inBody = (definition: LinkOccurrence) => within(definition) &&
-      (definition.attachedNote === undefined || !relocated.has(definition.attachedNote))
-    const selected = new Set<Span>()
-    for (const { prefix, id } of spansBetween(references, start, end)) {
+      (definition.attachedNote === undefined || noteNodes.get(definition.attachedNote)?.relocated !== true)
+    const selected = new Set<SectionNote>()
+    function select({ prefix, id }: MarkdownNote) {
       const kind = prefix.toLowerCase()
       const exact = definitions.get(kind + id)
       const alias = kind === 'endnote:' ? undefined : definitions.get((kind ? '' : 'footnote:') + id)
       const definition = exact ?? alias
-      if (definition && (definition.relocated || !within(definition))) selected.add(definition)
+      if (definition) selected.add(definition)
     }
-    const attachments = [...selected].sort(order)
+    for (const reference of spansBetween(references, start, end)) select(reference)
+    for (const note of selected) for (const reference of noteReferences.get(note.sourceOffset) ?? []) select(reference)
+    const attachments: SectionNote[] = []
+    for (const note of [...selected].sort(order)) {
+      if (!note.relocated && within(note)) continue
+      if ((attachments.at(-1)?.end ?? -1) < note.end) attachments.push(note)
+    }
     const uses = [...spansBetween(linkUses, start, end)].filter(inBody)
     for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
@@ -436,7 +493,8 @@ export function sections(markdown: string): DocumentSection[] {
       if (!attachments.length && !trailing.length) return prefix + body
       const text = fence && fenceStart !== undefined && fenceStart >= start && fenceStart < end
         ? body + fenceCloser(body, fence, newline) : body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
-      const notes = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
+      const notes = attachments.map(note => note.nested ? standaloneNote(note.nested, images)
+        : projectRange(markdown, note.start, note.end, noteEdits))
       return prefix + [text, ...notes, ...trailing].join(separator)
     }
     const preview = assemble(projectRange(markdown, start, end, previewEdits), omittedLinks, true)
