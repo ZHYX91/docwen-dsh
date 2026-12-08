@@ -166,7 +166,7 @@ export function routeHandler(tasks: DocumentTasks) {
         if (action === 'cancel' || action === 'delete') {
           await tasks.scope(id, signal)
           const body = parseJSON(await bodyBytes(request, 2048, signal))
-          if (action === 'cancel') return json({ ok: tasks.cancel(id, text(body.taskId)) })
+          if (action === 'cancel') return json({ ok: tasks.cancel(id, text(body.taskId), true) })
           await tasks.store.remove(id, text(body.resultId))
           return json({ ok: true })
         }

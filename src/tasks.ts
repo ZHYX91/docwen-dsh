@@ -249,10 +249,11 @@ export class DocumentTasks {
     const task = this.running.get(id)
     return task ? { id: task.id, progress: task.progress } : null
   }
-  cancel(id: string, taskId: string) {
+  cancel(id: string, taskId: string, allowPendingUpload = false) {
     if (!sessionKey.test(id) || !uuid.test(taskId)) return false
     const task = this.running.get(id)
     const running = task?.id.toLowerCase() === taskId.toLowerCase()
+    if (!running && !allowPendingUpload) return false
     if (running) task.control.abort(new DocWenIssue('request_cancelled'))
     const now = Date.now()
     for (const [key, expires] of this.cancelledTasks) {

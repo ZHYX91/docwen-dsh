@@ -280,7 +280,8 @@ test('a cancellation received before task registration rejects the later run for
   const taskId = randomUUID()
   const caller = new AbortController().signal
   try {
-    assert.equal(service.cancel('s', taskId.toUpperCase()), true)
+    assert.equal(service.cancel('s', taskId), false)
+    assert.equal(service.cancel('s', taskId.toUpperCase(), true), true)
     let opened = false
     const open = async () => { opened = true; return { intent: {} } }
     await assert.rejects(service.submit('s', taskId, caller, open), { code: 'request_cancelled' })
@@ -558,7 +559,7 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         service.submit('s', randomUUID(), signal, async () => input),
         /already has a running/,
       )
-      assert.equal(service.cancel('another-session', id), true)
+      assert.equal(service.cancel('another-session', id), false)
       assert.equal((await service.active('s'))?.id, id)
       if (mode === 'ok') {
         const group = await result
