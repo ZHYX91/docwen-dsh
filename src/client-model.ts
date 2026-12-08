@@ -6,6 +6,7 @@ export const IMPORT = 'convert.docx.to_markdown'
 export const LAYOUT_MERGE = 'docwen-dsh.merge-layouts'
 
 export type Options = Record<string, unknown>
+export interface OptionDrafts { [name: string]: string | OptionDrafts }
 export type Text = (en: string, zh: string) => string
 export interface Schema {
   type?: string

@@ -19,7 +19,7 @@ const greenPng =
   'iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAE0lEQVR4nGNk+M+ABpjQBagrBAByrgELM2WLhgAAAABJRU5ErkJggg=='
 const docxMedia = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-function twoPagePdf(offset = 0) {
+export function twoPagePdf(offset = 0) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
@@ -169,6 +169,8 @@ export async function withInstalledHost(options, callback) {
       DSH_HOME: path.join(root, 'home'),
       DOCWEN_SMOKE_SESSION: sessionId,
       DOCWEN_DSH_EXECUTABLE: path.resolve(docwen),
+      DOCWEN_DATA_DIR: path.join(root, 'docwen-data'),
+      DOCWEN_CONFIG_DIR: path.join(root, 'docwen-config'),
       DOCWEN_RUNTIME_ROOT: path.join(root, 'runtime'),
     }
     await exec(process.execPath, [bin, 'plugin', '--profile', 'web', 'add', tarball, fixture], {
@@ -243,6 +245,7 @@ export async function withInstalledHost(options, callback) {
       request,
       rpc,
       root,
+      coreDataDir: env.DOCWEN_DATA_DIR,
       workspace,
       sessionId,
       messageId,
