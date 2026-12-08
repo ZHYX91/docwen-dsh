@@ -649,12 +649,10 @@ export class DocumentTasks {
         return {
           collected,
           output,
-          warnings: terminal.diagnostics.flatMap((d) =>
-            (d.severity === 'warning' || d.code === 'POSTPROCESS_PROOFREAD_SKIPPED') &&
-            typeof d.message === 'string'
-              ? [d.message]
-              : [],
-          ),
+          warnings: terminal.diagnostics.flatMap((diagnostic) => {
+            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED') return ['proofread_skipped']
+            return diagnostic.severity === 'warning' ? ['saved_with_warnings'] : []
+          }),
         }
       }
       const warnings: string[] = []
@@ -691,7 +689,7 @@ export class DocumentTasks {
         id: taskId,
         label,
         created: new Date().toISOString(),
-        warnings: [...warnings, ...finalWarnings],
+        warnings: [...new Set([...warnings, ...finalWarnings])],
       }
       await this.store.publish(id, output, result, signal)
       return result

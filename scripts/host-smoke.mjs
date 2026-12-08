@@ -375,8 +375,11 @@ async function verifyHost({
     const ids = await listIds()
     await rm(fixtureImage)
     const failed = await exportReply()
-    assert.equal(failed.ok, false, 'missing required image cannot generate a new export')
-    assert.match((await failed.json()).error, /Cannot read the referenced image: figure.png/u)
+    assert.equal(failed.status, 422, 'missing required image cannot generate a new export')
+    const issue = await failed.json()
+    assert.equal(issue.code, 'linked_image_unavailable')
+    assert.match(issue.error, /conversation or its workspace/u)
+    assert.doesNotMatch(issue.error, /figure\.png/u)
     assert.deepEqual(await listIds(), ids, 'failure does not publish any result')
     assert.deepEqual(await savedFile(exported.id), docx, 'old saved bytes remain downloadable without the image')
   } finally {

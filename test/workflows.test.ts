@@ -33,8 +33,8 @@ test('selects an immutable conversation image and a bounded workspace image inde
   const refs = [{ attachmentId: 'stored', mediaType: 'image/png', bytes: 6 }]
   const actual = await replyImages('![Stored](dsh-attachment:stored)\n![Workspace](workspace.png)', refs, store, files, scope, signal)
   assert.deepEqual(actual.map(image => Buffer.from(image.bytes).toString()), ['stored', 'workspace'])
-  await assert.rejects(replyImages('![](../other.png)', refs, store, files, scope, signal), /Cannot read/)
-  await assert.rejects(replyImages('![](https://example.com/remote.png)', refs, store, files, scope, signal), /not an available/)
+  await assert.rejects(replyImages('![](../other.png)', refs, store, files, scope, signal), { code: 'linked_image_unavailable' })
+  await assert.rejects(replyImages('![](https://example.com/remote.png)', refs, store, files, scope, signal), { code: 'linked_image_unavailable' })
 })
 
 test('collects a Markdown bundle with relative media and detects tampering before serving it', async () => {

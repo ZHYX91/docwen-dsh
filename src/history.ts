@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
+import { DocWenIssue } from './issues.js'
 import { object, objects, text } from './machine.js'
 
 type Json = Record<string, unknown>
@@ -179,19 +180,24 @@ export async function replyImages(
       if (!IMAGE_MEDIA.has(media) || typeof ref.bytes !== 'number' || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0 || ref.bytes > MAX_IMAGE) {
         throw new Error('A referenced conversation attachment is not a supported image.')
       }
-      bytes = (await store.readImage(ref, signal)).data
-      if (bytes.byteLength !== ref.bytes) throw new Error('A referenced conversation attachment is incomplete.')
+      try {
+        bytes = (await store.readImage(ref, signal)).data
+      } catch {
+        signal.throwIfAborted()
+        throw new DocWenIssue('linked_image_unavailable')
+      }
+      if (bytes.byteLength !== ref.bytes) throw new DocWenIssue('linked_image_unavailable')
     } else {
       if (/^[a-z][a-z+.-]*:/i.test(raw) && !api.isAbsolute(raw)) {
-        throw new Error(`An image is not an available attachment or workspace file: ${url.slice(0, 150)}`)
+        throw new DocWenIssue('linked_image_unavailable')
       }
       media = IMAGE_TYPES[api.extname(raw).toLowerCase()]
       if (!media) throw new Error(`An image uses an unsupported format: ${url.slice(0, 150)}`)
       try {
         bytes = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal)
-      } catch (error) {
+      } catch {
         signal.throwIfAborted()
-        throw new Error(`Cannot read the referenced image: ${url.slice(0, 150)}`, { cause: error })
+        throw new DocWenIssue('linked_image_unavailable')
       }
     }
     total += bytes.length

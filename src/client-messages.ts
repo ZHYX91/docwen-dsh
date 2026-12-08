@@ -16,6 +16,8 @@ const messages: Record<UiIssueCode, [string, string]> = {
   input_too_large: ['The files exceed the size limit. Choose smaller files or split the batch.', '文件超出大小限制。请选择较小的文件，或分批处理。'],
   file_not_found: ['The file or result is no longer available. Choose it again.', '找不到这份文件或结果，请重新选择。'],
   file_access_denied: ['Harness cannot access this file. Choose an accessible file and try again.', 'Harness 无法访问这份文件。请选择有权访问的文件后重试。'],
+  linked_image_unavailable: ['A linked image could not be read. Check that it is available in this conversation or its workspace, then try again.',
+    '有一张引用的图片无法读取。请确认图片在当前会话或工作区中可以打开，再重试。'],
   invalid_request: ['Check the selected files and options, then try again.', '请检查所选文件和选项后重试。'],
   unsupported_operation: ['DocWen cannot use this operation for the selected files. Choose a different operation or files.',
     '当前操作不适用于所选文件。请更换操作或文件。'],
