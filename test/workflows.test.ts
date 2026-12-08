@@ -27,8 +27,8 @@ test('omits an inline Wiki image from quoted text without changing the source', 
 test('draft quotes remove HTML images and inline image definitions', () => {
   const markdown = '# Heading\n\n![Logo][local] and <img src="cover.png" alt="Cover">\n\n' +
     '`<img src="sample.png">`\n\n[local]: data:image/png;base64,AA==\n\n[link]: https://example.org'
-  assert.deepEqual(sections(markdown), [{ title: 'Heading', markdown,
-    draftMarkdown: '# Heading\n\nLogo and Cover\n\n`<img src="sample.png">`\n\n\n\n[link]: https://example.org' }])
+  assert.deepEqual(sections(markdown), [{ title: 'Heading', markdown: markdown.slice(0, markdown.lastIndexOf('\n\n[link]')),
+    draftMarkdown: '# Heading\n\nLogo and Cover\n\n`<img src="sample.png">`\n\n' }])
 })
 
 test('draft quotes keep labels from inline image links without carrying image bytes', () => {
@@ -249,6 +249,44 @@ test('selected notes preserve spelling, typed identity and image descriptions in
   ])
 })
 
+test('a selected section keeps the definitions for its full, collapsed and shortcut links', () => {
+  const first = '# A\n\nSee [**report**][target], [target][] and [target].\n\n'
+  const next = '# B\n\nOther text.\n\n'
+  const target = '[target]: <https://example.org/report?a=1&b=2> "Quarterly report"'
+  const unrelated = '[unused]: https://example.org/unrelated'
+  assert.deepEqual(sections(first + next + target + '\n\n' + unrelated), [
+    { title: 'A', markdown: first + target },
+    { title: 'B', markdown: next },
+  ])
+})
+
+test('a definition inside a blockquote can still travel across a section boundary', () => {
+  const first = '# A\n\n[Nested link][target].\n\n'
+  const next = '# B\n\n> [target]: <https://example.test/path?a=1&b=2>\n>   "Nested title"\n>\n> This quote stays.'
+  const selected = sections(first + next)
+  assert.deepEqual(selected[0], { title: 'A', markdown: first + '[target]: <https://example.test/path?a=1&#38;b=2> "Nested title"' })
+  assert.match(selected[1].markdown, /> This quote stays\.$/u)
+  assert.doesNotMatch(selected[1].markdown, /example\.test/u)
+})
+
+test('the chosen footnote keeps its link definitions and the draft drops image-only definitions', () => {
+  const first = '# A\n\nClaim.[^1]\n\n![Photo][asset], [Inline graphic][data] and [Original file][shared] ![Also shown][shared].\n\n'
+  const next = '# B\n\nOther text.\n\n'
+  const note = '[^1]: See [Background][context].\n\n    More context.'
+  const asset = '[asset]: cover.png'
+  const data = '[data]: data:image/png;base64,AA=='
+  const shared = '[shared]: shared.png "Source photo"'
+  const context = '[context]: https://example.org/reference'
+  const unused = '[unused]: https://example.org/irrelevant'
+  const preview = first + [note, asset, data, shared, context].join('\n\n')
+  const draft = first.replace('![Photo][asset], [Inline graphic][data]', 'Photo, Inline graphic').replace('![Also shown][shared]', 'Also shown')
+    + [note, shared, context].join('\n\n')
+  assert.deepEqual(sections(first + next + [note, asset, data, shared, context, unused].join('\n\n')), [
+    { title: 'A', markdown: preview, draftMarkdown: draft },
+    { title: 'B', markdown: next },
+  ])
+})
+
 test('only earlier replies with open top-level fences need a fence closer', () => {
   const closed = '  ~~~~lang\r\ncode\r\n   ~~~~~ \t'
   const indented = '    ```Not an opening fence'
@@ -265,7 +303,7 @@ test('keeps images in the section preview and adds only text and image descripti
   const examples = '# Examples\n\n`![Sample](fixture.png)`'
   assert.deepEqual(sections(intro + detail + examples), [
     { label: 'introduction', markdown: intro, draftMarkdown: 'Overview Main \\*diagram\\*\n\n' },
-    { title: 'Details', markdown: detail, draftMarkdown: '# Details\n\nPhoto then  image omitted\n\n[fig]: image.png\n\n' },
+    { title: 'Details', markdown: detail.trimEnd(), draftMarkdown: '# Details\n\nPhoto then  image omitted\n\n' },
     { title: 'Examples', markdown: examples },
   ])
   assert.deepEqual(imageTargets('![image omitted]()'), [])

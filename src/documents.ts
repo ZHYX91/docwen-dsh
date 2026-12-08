@@ -296,17 +296,42 @@ export function sections(markdown: string): DocumentSection[] {
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
   const tree = fromMarkdown(markdown, noteSyntax)
-  const draftEdits: (Span & { alt: string })[] = markdownImages(markdown, tree)
-  function removeInlineMedia(node: Nodes) {
+  const topLevel = new Set(tree.children.map(node => node.position?.start.offset))
+  const media: (Span & { alt: string })[] = markdownImages(markdown, tree)
+  const links = new Map<string, Span & { markdown: string; dataImage: boolean }>()
+  const linkUses: (Span & { id: string; image: boolean; label: string; attachedNote?: number })[] = []
+  const omittedLinks: MarkdownEdit[] = []
+  function definitionSpan(start: number, end: number) {
+    const lineStart = Math.max(markdown.lastIndexOf('\n', start - 1), markdown.lastIndexOf('\r', start - 1)) + 1
+    return { start: lineStart, end }
+  }
+  function omittedBlock({ start, end }: Span): MarkdownEdit {
+    const blanks = /^(?:[ \t]*(?:\r\n|\r|\n))*/u.exec(markdown.slice(end))?.[0].length ?? 0
+    return { start, end: end + blanks, value: '' }
+  }
+  function visit(node: Nodes, attachedNote?: number) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      if (node.type === 'definition' && /^data:image\//iu.test(node.url)) {
-        draftEdits.push({ start, end, alt: '' })
+      if (node.type === 'footnoteDefinition' && topLevel.has(start)) attachedNote = start
+      if (node.type === 'definition') {
+        const isRoot = topLevel.has(start)
+        const span = isRoot ? definitionSpan(start, end) : { start, end }
+        omittedLinks.push(isRoot ? omittedBlock(span) : { ...span, value: '' })
+        if (!links.has(node.identifier)) {
+          // Nested definitions may have continuation lines with blockquote or list markers.
+          const encode = (text: string) => text.replace(/[&<>"\\\x00-\x1f]/gu, char => '&#' + char.charCodeAt(0) + ';')
+          const definition = isRoot ? markdown.slice(span.start, span.end)
+            : '[' + node.identifier + ']: <' + encode(node.url) + '>' + (node.title == null ? '' : ' "' + encode(node.title) + '"')
+          links.set(node.identifier, { ...span, markdown: definition, dataImage: /^data:image\//iu.test(node.url) })
+        }
+      }
+      if (node.type === 'linkReference' || node.type === 'imageReference') {
+        linkUses.push({ start, end, id: node.identifier, image: node.type === 'imageReference',
+          label: markdownText(node, { includeHtml: false }), attachedNote })
       }
       if (node.type === 'link' && inlineImage.test(node.url)) {
-        draftEdits.push({ start, end, alt: markdownText(node, { includeHtml: false }) })
-        return
+        media.push({ start, end, alt: markdownText(node, { includeHtml: false }) })
       }
       if (node.type === 'html') {
         for (const match of markdown.slice(start, end).matchAll(/<!--[\s\S]*?-->|<img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu)) {
@@ -314,30 +339,32 @@ export function sections(markdown: string): DocumentSection[] {
           if (tag.startsWith('<!--')) continue
           const label = /\s+alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu.exec(tag)
           const alt = label?.[1] ?? label?.[2] ?? label?.[3] ?? ''
-          draftEdits.push({ start: start + match.index, end: start + match.index + tag.length, alt })
+          media.push({ start: start + match.index, end: start + match.index + tag.length, alt })
         }
       }
     }
-    if ('children' in node) node.children.forEach(removeInlineMedia)
+    if ('children' in node) node.children.forEach(child => visit(child, attachedNote))
   }
-  removeInlineMedia(tree)
+  visit(tree)
+  for (const use of linkUses) {
+    if (!use.image && links.get(use.id)?.dataImage) media.push({ start: use.start, end: use.end, alt: use.label })
+  }
   const notes = markdownNotes(markdown, tree)
-  const topLevel = new Set(tree.children.filter(node => node.type === 'footnoteDefinition')
-    .map(node => node.position?.start.offset))
   const definitions = new Map<string, Span>()
-  const omitted: MarkdownEdit[] = []
+  const omittedNotes: MarkdownEdit[] = []
   for (const note of notes) {
     if (!note.definition || !topLevel.has(note.start)) continue
-    const start = Math.max(markdown.lastIndexOf('\n', note.start - 1), markdown.lastIndexOf('\r', note.start - 1)) + 1
-    const blankLines = /^(?:[ \t]*(?:\r\n|\r|\n))*/u.exec(markdown.slice(note.end))?.[0].length ?? 0
-    omitted.push({ start, end: note.end + blankLines, value: '' })
+    const span = definitionSpan(note.start, note.end)
+    omittedNotes.push(omittedBlock(span))
     const key = note.prefix.toLowerCase() + note.id
-    if (!definitions.has(key)) definitions.set(key, { start, end: note.end })
+    if (!definitions.has(key)) definitions.set(key, span)
   }
   const references = notes.filter(note => !note.definition)
   const order = (left: Span, right: Span) => left.start - right.start || right.end - left.end
-  const mediaEdits = draftEdits.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) })).sort(order)
-  const bodyEdits = [...omitted, ...mediaEdits].sort(order)
+  const mediaEdits = media.map(({ start, end, alt }) => ({ start, end, value: imageDescription(alt) }))
+  const previewEdits = [...omittedNotes, ...omittedLinks].sort(order)
+  const draftEdits = [...previewEdits, ...mediaEdits].sort(order)
+  const noteDraftEdits = [...omittedLinks, ...mediaEdits].sort(order)
   const newline = /\r\n|\r|\n/u.exec(markdown)?.[0] ?? '\n'
   const content = (start: number, end: number) => {
     const selected = new Set<Span>()
@@ -349,15 +376,19 @@ export function sections(markdown: string): DocumentSection[] {
       if (definition) selected.add(definition)
     }
     const attachments = [...selected].sort(order)
-    const assemble = (body: string, noteEdits: MarkdownEdit[]) => {
-      if (!attachments.length) return body
+    const uses = [...spansBetween(linkUses, start, end)].filter(use => use.attachedNote === undefined)
+    for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
+    const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
+      const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
+      const linked = Array.from(ids, id => links.get(id)).filter(definition => definition !== undefined).sort(order)
+      if (!attachments.length && !linked.length) return body
       const text = body.replace(/(?:\r\n|\r|\n)[ \t\r\n]*$/u, '')
-      const parts = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
-      return [text, ...parts].join(newline + newline)
+      const notes = attachments.map(note => projectRange(markdown, note.start, note.end, noteEdits))
+      return [text, ...notes, ...linked.map(definition => definition.markdown)].join(newline + newline)
     }
-    const preview = assemble(projectRange(markdown, start, end, omitted), [])
+    const preview = assemble(projectRange(markdown, start, end, previewEdits), omittedLinks, true)
     if (!mediaEdits.length) return { markdown: preview }
-    const draft = assemble(projectRange(markdown, start, end, bodyEdits), mediaEdits)
+    const draft = assemble(projectRange(markdown, start, end, draftEdits), noteDraftEdits, false)
     return draft === preview ? { markdown: preview } : { markdown: preview, draftMarkdown: draft }
   }
   const headings = tree.children.flatMap(node => {

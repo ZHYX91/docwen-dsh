@@ -439,6 +439,31 @@ async function verifyHost({
   assert.match(completeMarkdown, /First reply note\./u)
   assert.match(completeMarkdown, /Second reply note\./u)
   console.log('Draft sections kept their own footnotes, and the saved Markdown retained both definitions.')
+
+  const authored = [
+    '# 1. Scope', '', 'Read [the report][target].', '',
+    '# 2. Findings', '', 'These details have no link.', '',
+    '[target]: https://example.invalid/report',
+  ].join('\n')
+  const numbering = new FormData()
+  numbering.set('file0', new File([authored], 'reference-link.md', { type: 'text/markdown' }), 'file0')
+  numbering.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'transform.markdown.heading_numbering',
+    sources: [{ kind: 'upload', field: 'file0', name: 'reference-link.md' }],
+    options: { remove_numbering: true, add_numbering: false },
+  }))
+  const numbered = await (await checked(await request(uri('run', { sessionId: combinedSessionId }, true), {
+    method: 'POST', body: numbering,
+  }))).json()
+  const numberedSections = await (await checked(await request(uri('sections', {
+    sessionId: combinedSessionId, resultId: numbered.id,
+  })))).json()
+  const scope = numberedSections.find(section => section.title?.includes('Scope'))
+  const findings = numberedSections.find(section => section.title?.includes('Findings'))
+  assert.ok(scope && findings)
+  assert.match(scope.draftMarkdown ?? scope.markdown, /\[the report\]\[target\][\s\S]*\[target\]: https:\/\/example\.invalid\/report/u)
+  assert.doesNotMatch(findings.draftMarkdown ?? findings.markdown, /example\.invalid\/report/u)
+  console.log('A selected section kept its reference-style link after changing Markdown heading numbering.')
   const missingImageForm = new FormData()
   missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')
   missingImageForm.set('intent', JSON.stringify({
