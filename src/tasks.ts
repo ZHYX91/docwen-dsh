@@ -528,7 +528,7 @@ export class DocumentTasks {
     const index = sources.findIndex((s) => s.media === MARKDOWN && (!s.role || s.role === 'source'))
     if (index < 0) return
     const source = sources[index]
-    const markdown = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes)
+    const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(source.bytes)
     const references = markdownImages(markdown)
     if (!references.length) return
     const targets = imageTargets(markdown, references)

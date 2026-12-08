@@ -825,7 +825,8 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
     ['/workspace/images/Reference#Q?%23.png', Buffer.from('reference')],
   ])
   const definition = '[photo]: <images/Reference\\#Q\\?\\%23.png?cache=1> "Image title"'
-  let markdown = Buffer.from([
+  const header = "\uFEFF---\r\nsummary: 'Example ![Cover](missing.png)'\r\ncover: ![[another-missing.png]]\r\n...\r\n"
+  let markdown = Buffer.from(header + [
     '![Center](images/cover\\#details.png#center =30x15)',
     '![Width](images/chart.png?width=640#caption)',
     '![Literal](images/Scan%23Q%3F.png?cache=1)',
@@ -874,7 +875,7 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
       const sizes = [' =30x15', '', '', ' =20x10', '']
       const rendered = ['Center', 'Width', 'Literal', 'Wiki alt', 'Reference']
         .map((alt, i) => '![' + alt + '](' + assets[i] + sizes[i] + ')').join('\n')
-      assert.equal(word.bytes.toString(), rendered + '\n\n' + definition + 'coverchartescapedwikireference')
+      assert.equal(word.bytes.toString(), header + rendered + '\n\n' + definition + 'coverchartescapedwikireference')
     }
 
     for (const url of ['?width=640', '%2Foutside.png?width=640', '%2e%2e/outside.png#center', 'https://example.test/cover.png#center']) {
@@ -995,7 +996,9 @@ test('combined export keeps references, notes and an EOF fence local to their re
   const { routeHandler } = await import('../src/host.js')
   const dispatch = routeHandler(service)
   const signal = new AbortController().signal
-  const first = [
+  const firstMetadata = "\uFEFF---\r\ntitle: '🗺 First'\r\nsummary: 'Example ![Cover](missing.png)'\r\n...\r\n"
+  const secondMetadata = "---\ntitle: Later reply metadata\ncover: ![[another-missing.png]]\n---\n"
+  const first = firstMetadata + [
     '# First', '',
     '[**First link**][ref], [ref][], [ref], [Escaped][bracket\\[] and [docwen-ref-1-1-1].', '',
     'Plain[^1], typed[^footnote:2], end[^endnote:1]. Literal `[^1]` and \\[^1].', '',
@@ -1008,7 +1011,7 @@ test('combined export keeps references, notes and an EOF fence local to their re
     '[^endnote:1]: First endnote.', '',
     '~~~~js', 'Code example [ref] and [^1]', '~~~',
   ].join('\n')
-  const second = [
+  const second = secondMetadata + [
     '# Second', '',
     '[**Second link**][ref]. Plain[^footnote:1], typed[^2], end[^endnote:1].', '',
     '[ref]: <https://two.test/path?v=2> "Title two"',
@@ -1038,6 +1041,8 @@ test('combined export keeps references, notes and an EOF fence local to their re
     const { bytes } = await service.store.read('s', result.id, result.primary, signal)
     assert.deepEqual(bytes.subarray(-image.byteLength), image)
     const source = bytes.subarray(0, -image.byteLength).toString()
+    assert.ok(source.startsWith(firstMetadata))
+    assert.ok(!source.includes(secondMetadata))
     assert.deepEqual(plannedOptions[0].markdown_resource_bindings, {
       authored_sha256: hash(source), images: [{ authored_token: '![Shared image](images/image-1.png)', logical_path: 'images/image-1.png' }],
     })

@@ -408,6 +408,7 @@ async function verifyHost({
   const combinedWord = unzipSync(new Uint8Array(combinedBytes))
   const combinedDocument = strFromU8(combinedWord['word/document.xml'])
   assert.match(combinedDocument, /First combined reply[\s\S]*Second combined reply/u)
+  assert.doesNotMatch(combinedDocument, /Second reply metadata only|missing-second-cover\.png/u)
   const drawingSizes = [...combinedDocument.matchAll(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/gu)]
     .map(([, width, height]) => [Number(width) / 9525, Number(height) / 9525])
   assert.deepEqual(drawingSizes, [[30, 15], [20, 10], [26, 13]], 'Keep each authored image size')

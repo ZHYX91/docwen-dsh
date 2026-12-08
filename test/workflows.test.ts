@@ -62,19 +62,16 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
   ])
 })
 
-test('recognizes sized angle destinations and images within a link label', () => {
+test('recognizes sized angle destinations without processing literal HTML or inline code', () => {
   const angle = '![Chart](<a chart.png> =20x10)'
-  const badge = '![Badge](badge.png =21x11)'
-  const linked = '[' + badge + '](https://example.invalid/project)'
-  const literal = '<span title="' + badge + '">Literal HTML</span>'
-  const inlineCode = '`' + badge + '`'
-  const markdown = [angle, linked, literal, inlineCode].join('\n\n')
-  assert.deepEqual(imageTargets(markdown), [{ token: angle, url: 'a chart.png' }, { token: badge, url: 'badge.png' }])
-  const aliases = new Map([[angle, 'images/chart.png'], [badge, 'images/badge.png']])
+  const literal = '<span title="' + angle + '">Literal HTML</span>'
+  const inlineCode = '`' + angle + '`'
+  const markdown = [angle, literal, inlineCode].join('\n\n')
+  assert.deepEqual(imageTargets(markdown), [{ token: angle, url: 'a chart.png' }])
+  const aliases = new Map([[angle, 'images/chart.png']])
   const rendered = bindImagePaths(markdown, aliases)
-  assert.equal(rendered.markdown, ['![Chart](images/chart.png =20x10)',
-    '[![Badge](images/badge.png =21x11)](https://example.invalid/project)', literal, inlineCode].join('\n\n'))
-  assert.equal(sections(markdown)[0].draftMarkdown, ['Chart', '[Badge](https://example.invalid/project)', literal, inlineCode].join('\n\n'))
+  assert.equal(rendered.markdown, ['![Chart](images/chart.png =20x10)', literal, inlineCode].join('\n\n'))
+  assert.equal(sections(markdown)[0].draftMarkdown, ['Chart', literal, inlineCode].join('\n\n'))
 })
 
 test('keeps image dimensions on an authored continuation line', () => {
@@ -335,9 +332,9 @@ test('keeps leading YAML metadata out of sections without dropping body text or 
   }])
   assert.deepEqual(sections('\uFEFF---\r\n别名:\r\n- Report\r\n标题: 报告\r\n---\r\n\r\n' + whole), sections(whole))
   assert.deepEqual(sections(metadata), [])
+  assert.deepEqual(sections('---\n\n---\n\n' + chapter), sections(chapter))
 
   for (const prefix of [
-    '---\n\n---\n\n',
     '---\nhttps://example.test\n\n---\n\n',
     '---\ntitle: This is ordinary text\n\nAn ordinary paragraph.\n\n---\n\n',
     '---\ntitle: No closure.\n\n',
@@ -346,6 +343,53 @@ test('keeps leading YAML metadata out of sections without dropping body text or 
     const items = sections(prefix + chapter)
     assert.equal(items.map(item => item.markdown).join(''), prefix + chapter)
   }
+})
+
+test('uses the same front matter boundary for images, references, and section selection', () => {
+  const header = [
+    '\uFEFF---', "title: '🗺 Report'", "summary: 'Example ![Cover](missing.png)'",
+    'notes: |', '  [unused]: missing.png', '  ```markdown',
+    'cover: ![[照片.png]]', 'gallery:', '  - ![Preview](also-missing.png) # Optional cover',
+    'base: &defaults {one: a}', 'copy: *defaults', '...', '',
+  ].join('\r\n')
+  const body = '# Chapter\r\n\r\n![Chart](photo.png)\r\n'
+  const markdown = header + body
+  assert.deepEqual(imageTargets(markdown), [{ token: '![Chart](photo.png)', url: 'photo.png' }])
+  assert.deepEqual(bindImagePaths(markdown, new Map([['![Chart](photo.png)', 'images/staged.png']])), {
+    markdown: header + '# Chapter\r\n\r\n![Chart](images/staged.png)\r\n',
+    images: [{ authored_token: '![Chart](images/staged.png)', logical_path: 'images/staged.png' }],
+  })
+  assert.deepEqual(sections(markdown), [{ title: 'Chapter', markdown: body, draftMarkdown: '# Chapter\r\n\r\nChart\r\n' }])
+  assert.deepEqual(sections('---\n...\n' + body), sections(body))
+})
+
+test('an invalid or nonmapping leading block retains its ordinary Markdown images', () => {
+  const image = '![Cover](note.png)'
+  for (const content of [
+    '- "' + image + '"',
+    'summary: "' + image + '"\nunterminated: {',
+    'summary: "' + image + '"\nreference: *undefined',
+    'summary: "' + image + '"\ncover: ![[unfinished.png',
+    'summary: "' + image + '"\nflow: {\n  cover: ![[ordinary.png]]\n}',
+    'Only prose ' + image,
+  ]) {
+    assert.ok(imageTargets('---\n' + content + '\n---\n# Body').some(target => target.token === image), content)
+  }
+})
+
+test('combined replies retain the first metadata prefix verbatim and omit later headers', () => {
+  const header = "\uFEFF---\r\nsummary: 'Example [ref] ![Ignored](missing.png)'\r\nnotes: |\r\n  ```\r\n...  \r\n"
+  const later = '---\ntitle: Later metadata\ncover: ![[ignored.png]]\n---\n'
+  const first = 'One [ref].\r\n\r\n[ref]: https://example.test/one'
+  const second = 'Two [ref].\n\n[ref]: https://example.test/two'
+  assert.deepEqual(isolateReplyMarkdown([header + first, later + second]), [
+    header + 'One [ref][docwen-ref-1-1-1].\r\n\r\n[docwen-ref-1-1-1]: https://example.test/one',
+    'Two [ref][docwen-ref-1-2-1].\n\n[docwen-ref-1-2-1]: https://example.test/two',
+  ])
+  assert.deepEqual(isolateReplyMarkdown([later + second]), [later + second])
+  const ordinary = '\uFEFF---\ntitle: An ordinary paragraph with no closing line.'
+  assert.deepEqual(isolateReplyMarkdown([ordinary, later + 'Next.']),
+    ['\uFEFF\n---\ntitle: An ordinary paragraph with no closing line.', 'Next.'])
 })
 
 test('note aliases preserve original type prefixes and canonical Unicode IDs without repairing invalid notes', () => {

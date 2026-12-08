@@ -104,6 +104,7 @@ export function apply(ctx) {
           return new Response(null, { status: 409 })
         combinedSeeded = true
         const first = [
+          '---', 'title: Combined report', "summary: 'Literal example ![Cover](missing-metadata-image.png)'", '---', '',
           '# First combined reply', '', '[First link][source] and a footnote.[^footnote:1]', '',
           '[source]: https://example.invalid/docwen-first', '', '[^1]: First reply note.', '',
           '![Markdown chart](figure\\#notes.png', ' =30x15)', '',
@@ -112,6 +113,7 @@ export function apply(ctx) {
           '~~~text', 'A code example with an implicit end.',
         ].join('\n')
         const second = [
+          '---', 'title: Second reply metadata only', 'cover: ![[missing-second-cover.png]]', '...', '',
           '####### Second combined reply', '', '[Second link][source] and a footnote.[^1]', '',
           '[source]: https://example.invalid/docwen-second', '', '[^1]: Second reply note.',
         ].join('\n')

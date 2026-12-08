@@ -8,6 +8,7 @@ import { toMarkdown } from 'mdast-util-to-markdown'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { toString as markdownText } from 'mdast-util-to-string'
 import type { FootnoteDefinition, Nodes } from 'mdast'
+import { isAlias, isMap, isSeq, parseDocument, visit } from 'yaml'
 import { DocWenIssue } from './issues.js'
 import { IMAGE_TYPES } from './media.js'
 import { DOCX, object, objects, text, type Input } from './machine.js'
@@ -77,6 +78,69 @@ type ImageTarget = { token: string; url: string }
 type ImageReference = Span & { token: string; alt: string; url?: string; dimensions?: string; linkOnly?: boolean }
 const inlineImage = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/iu
 const structuralEscape = /\\([#?%<>\\])/gu
+const frontMatterOpening = /^\uFEFF?---[ \t]*(?:\r\n|\n|\r)/u
+
+function isYamlMapping(document: ReturnType<typeof parseDocument>): boolean {
+  if (document.errors.length || !isMap(document.contents)) return false
+  const anchors = new Set<string>()
+  let valid = true
+  visit(document, (_key, node) => {
+    if (isAlias(node) && !anchors.has(node.source)) valid = false
+    if (node && typeof node === 'object' && 'anchor' in node && typeof node.anchor === 'string') {
+      if (anchors.has(node.anchor)) valid = false
+      anchors.add(node.anchor)
+    }
+    if (!valid) return visit.BREAK
+  })
+  return valid
+}
+
+function yamlProperties(source: string): boolean {
+  try {
+    const options = { schema: 'failsafe', uniqueKeys: false, prettyErrors: false }
+    const document = parseDocument(source, { ...options, keepSourceTokens: source.includes('![') })
+    if (isYamlMapping(document)) return true
+    // Core accepts complete bare Markdown images as block property values.
+    // Use YAML source tokens to avoid quoting lookalikes in flow collections, text, or comments.
+    const images: MarkdownEdit[] = []
+    visit(document, (_key, node) => {
+      if (!isMap(node) && !isSeq(node)) return
+      const block = node.srcToken
+      if (block?.type !== 'block-map' && block?.type !== 'block-seq') return
+      for (const item of block.items) {
+        const tokens = block.type === 'block-map' ? item.sep : item.start
+        const indicator = tokens?.find(token => token.type === 'map-value-ind' || token.type === 'seq-item-ind')
+        const tag = tokens?.find(token => token.type === 'tag' && token.source === '!')
+        if (!indicator || !tag || tag.offset <= indicator.offset ||
+            /[^ \t]/u.test(source.slice(indicator.offset + 1, tag.offset))) continue
+        const image = /^(!\[\[[^\]\r\n]+\]\]|!\[(?!\[)[^\]\r\n]*\](?:\([^\r\n]*\))?)(?=(?:[ \t]+#[^\r\n]*)?[ \t]*(?:[\r\n]|$))/u
+          .exec(source.slice(tag.offset))?.[1]
+        if (image) images.push({ start: tag.offset, end: tag.offset + image.length, value: JSON.stringify(image) })
+      }
+    })
+    return images.length > 0 && isYamlMapping(parseDocument(
+      projectRange(source, 0, source.length, images.sort((a, b) => a.start - b.start)), options,
+    ))
+  } catch {
+    return false
+  }
+}
+
+function frontMatterEnd(markdown: string): number {
+  const opening = frontMatterOpening.exec(markdown)
+  if (!opening) return 0
+  const afterOpening = markdown.slice(opening[0].length)
+  const closing = /^(?:---|\.\.\.)[ \t]*(?:\r\n|\n|\r|$)/mu.exec(afterOpening)
+  if (!closing) return 0
+  const properties = afterOpening.slice(0, closing.index)
+  const end = opening[0].length + closing.index + closing[0].length
+  return !/[^ \t\r\n]/u.test(properties) || yamlProperties(properties) ? end : 0
+}
+
+function maskFrontMatter(markdown: string, end: number): string {
+  // Markdown AST offsets are UTF-16 indices. Preserve each code unit and line ending.
+  return end ? markdown.slice(0, end).replace(/[^\r\n]/g, ' ') + markdown.slice(end) : markdown
+}
 
 function imageDestination(token: string, node: { type: 'image' | 'definition'; url: string }): string {
   // CommonMark removes these escapes, so protect their literal URI characters before parsing.
@@ -88,11 +152,11 @@ function imageDestination(token: string, node: { type: 'image' | 'definition'; u
   return parsed?.type === node.type ? parsed.url : node.url
 }
 
-export function markdownImages(markdown: string, tree = fromMarkdown(markdown)): ImageReference[] {
+export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMatter(markdown, frontMatterEnd(markdown)))): ImageReference[] {
   const definitions = new Map<string, string>()
   const images: (ImageReference & { reference?: string })[] = []
   const blocks: Span[] = []
-  const excluded: (Span & { inlineHtml?: boolean; linkLabel?: Span })[] = []
+  const excluded: (Span & { inlineHtml?: boolean })[] = []
   function walk(node: Nodes) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
@@ -104,12 +168,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
           : { ...image, reference: node.identifier })
         excluded.push({ start, end })
       }
-      if (node.type === 'link' || node.type === 'linkReference') {
-        const labelStart = node.children[0]?.position?.start.offset
-        const labelEnd = node.children.at(-1)?.position?.end.offset
-        const linkLabel = labelStart !== undefined && labelEnd !== undefined ? { start: labelStart, end: labelEnd } : undefined
-        excluded.push({ start, end, linkLabel })
-      } else if (node.type === 'inlineCode' || node.type === 'html') {
+      if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
         excluded.push({ start, end, inlineHtml: node.type === 'html' })
       }
       if (node.type === 'definition' && !definitions.has(node.identifier)) {
@@ -130,8 +189,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(markdown)):
         if (span.end <= start) continue
         // Until the suffix is masked, an angle destination can look like inline HTML.
         const enclosedHtml = span.inlineHtml && start < span.start && span.end < end
-        const insideLabel = span.linkLabel && start >= span.linkLabel.start && end <= span.linkLabel.end
-        if (!sizedImage || (!enclosedHtml && !insideLabel)) return false
+        if (!sizedImage || !enclosedHtml) return false
       }
       let escape = start
       while (escape > blockStart && markdown[escape - 1] === '\\') escape--
@@ -260,8 +318,14 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
   let namespace = 1
   while (occupied.has(String(namespace))) namespace++
 
-  return parts.map((markdown, index) => {
-    const tree = fromMarkdown(markdown, noteSyntax)
+  return parts.map((part, index) => {
+    const end = frontMatterEnd(part)
+    // A later reply's separator must not turn an ordinary leading rule into metadata.
+    if (index === 0 && !end && frontMatterOpening.test(part)) {
+      part = part.replace(/^\uFEFF?/u, '$&\n')
+    }
+    const markdown = index ? part.slice(end) : part
+    const tree = fromMarkdown(index ? markdown : maskFrontMatter(markdown, end), noteSyntax)
     const aliases = new Map<string, string>()
     const edits: (Span & { value: string })[] = []
     function aliasFor(key: string) {
@@ -317,18 +381,8 @@ export type DocumentSection = { markdown: string; draftMarkdown?: string } & (
 )
 
 function sectionBody(markdown: string): string {
-  const opening = /^\uFEFF?---[ \t]*(?:\r\n|\n|\r)/u.exec(markdown)
-  if (!opening) return markdown
-  const afterOpening = markdown.slice(opening[0].length)
-  const closing = /^---[ \t]*(?:\r\n|\n|\r|$)/mu.exec(afterOpening)
-  if (!closing) return markdown
-
-  const keys = afterOpening.slice(0, closing.index).split(/\r\n|\n|\r/u)
-    .filter(line => !/^(?:[ \t]|#|$)/u.test(line))
-  const yamlKey = /^(?:[\p{L}\p{N}_][\p{L}\p{N} _-]*|"[^"]+"|'[^']+'):(?:[ \t]|$)/u
-  if (!keys.some(line => yamlKey.test(line)) ||
-      keys.some(line => !yamlKey.test(line) && !/^-[ \t]/u.test(line))) return markdown
-  return afterOpening.slice(closing.index + closing[0].length).replace(/^(?:[ \t]*(?:\r\n|\n|\r))+/u, '')
+  const end = frontMatterEnd(markdown)
+  return end ? markdown.slice(end).replace(/^(?:[ \t]*(?:\r\n|\n|\r))+/u, '') : markdown
 }
 
 type MarkdownEdit = Span & { value: string }

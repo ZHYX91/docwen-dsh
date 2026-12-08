@@ -32,7 +32,7 @@ Install DocWen in the environment that runs Harness, with access to the files yo
 2. Select **Export Word**. To change the template or proofreading rules, open **More options** first.
 3. When **Completed** appears, select the filename to download it. You can also return to **Saved results** in the conversation’s **DocWen** panel.
 
-To combine replies, open **Export Word…** for each reply and select **Include in combined export in the DocWen panel**. Set the order there and select **Export combined Word document**. When replies share a heading, links to that heading may appear as plain text in the combined Word file. Export the replies separately to keep their heading links.
+To combine replies, open **Export Word…** for each reply and select **Include in combined export in the DocWen panel**. Set the order there and select **Export combined Word document**. The first reply supplies document properties such as the title. When replies share a heading, links to that heading may appear as plain text in the combined Word file. Export the replies separately to keep their heading links.
 
 ## Choose a document section or process files
 
