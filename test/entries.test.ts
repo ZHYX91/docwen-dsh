@@ -108,3 +108,34 @@ test('workspace snapshot checks canonical containment before content and rejects
     await assert.rejects(readWorkspaceFile(adapter, scope, 'good', 1, signal), /changed or could not be read completely/)
   }
 })
+
+test('registered commands and tools accept 64 ordered inputs and reject 65 before dispatch', async () => {
+  const { command, tool, calls } = mount()
+  const own = session('bounded-inputs')
+  const ids = Array.from({ length: 65 }, (_, i) => 'item-' + (65 - i))
+  const attachments = ids.slice(0, 64).map(attachmentId => ({ type: 'file' as const,
+    attachment: { attachmentId, bytes: 123, name: attachmentId + '.pdf' } }))
+  const processed = await command.handler({ agent: { session: own }, signal, attachments,
+    rawInput: 'process merge.pdf.documents' })
+  assert.equal(processed.kind, 'success', processed.text)
+  assert.deepEqual(calls[0][1], { action: 'process', capabilityId: 'merge.pdf.documents',
+    sources: ids.slice(0, 64).map(attachmentId => ({ kind: 'attachment', attachmentId })), options: {} })
+  const exported = await command.handler({ agent: { session: own }, signal, attachments: [],
+    rawInput: 'export ' + ids.slice(0, 64).join(' ') })
+  assert.equal(exported.kind, 'success', exported.text)
+  assert.deepEqual(calls[1][1], { action: 'export', messageIds: ids.slice(0, 64), options: {} })
+  const exec = { agent: { session: own }, callId: 'bounded-tool', signal }
+  const sources = ids.map(id => ({ kind: 'workspace', path: id + '.pdf' }))
+  await tool.execute({ action: 'process', capabilityId: 'merge.pdf.documents', sources: sources.slice(0, 64) }, exec)
+  assert.deepEqual(calls[2][1], { action: 'process', capabilityId: 'merge.pdf.documents', sources: sources.slice(0, 64), options: {} })
+  await tool.execute({ action: 'export', messageIds: ids.slice(0, 64) }, exec)
+  assert.deepEqual(calls[3][1], { action: 'export', messageIds: ids.slice(0, 64), options: {} })
+  for (const args of [{ action: 'process', capabilityId: 'merge.pdf.documents', sources },
+    { action: 'export', messageIds: ids }]) {
+    await assert.rejects(tool.execute(args, exec), /between 1 and 64 items/)
+  }
+  const overflow = await command.handler({ agent: { session: own }, signal, attachments: [],
+    rawInput: 'export ' + ids.join(' ') })
+  assert.equal(overflow.kind, 'error')
+  assert.equal(calls.length, 4)
+})

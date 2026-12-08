@@ -19,12 +19,12 @@ const greenPng =
   'iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAE0lEQVR4nGNk+M+ABpjQBagrBAByrgELM2WLhgAAAABJRU5ErkJggg=='
 const docxMedia = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-function twoPagePdf() {
+function twoPagePdf(offset = 0) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 600] /Resources << >> >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${300 + offset} ${400 + offset}] /Resources << >> >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${500 + offset} ${600 + offset}] /Resources << >> >>`,
   ]
   let text = '%PDF-1.4\n'
   const offsets = objects.map((object, index) => {
@@ -452,6 +452,46 @@ async function verifyHost({
   })
   assert.equal(command.result.kind, 'success', command.result.text)
   assert.ok(JSON.parse(command.result.text).results.some((item) => item.id === imported.id))
+  // The workbench and engine already accept 64 inputs. Exercise the same boundary
+  // through the registered command, including real Core output and byte order.
+  const orderedSources = []
+  const pageBoxes = []
+  const originalPdfs = []
+  for (let index = 63; index >= 0; index--) {
+    const name = `ordered-${String(index).padStart(2, '0')}.pdf`
+    const bytes = twoPagePdf(index)
+    await writeFile(path.join(workspace, name), bytes)
+    originalPdfs.push({ name, bytes })
+    orderedSources.push({ kind: 'workspace', path: name })
+    pageBoxes.push([0, 0, 300 + index, 400 + index], [0, 0, 500 + index, 600 + index])
+  }
+  const mergeCommand = await rpc('commands/execute', {
+    agentId: sessionId,
+    line: '/docwen run ' + JSON.stringify({ action: 'process', capabilityId: 'merge.pdf.documents',
+      sources: orderedSources, options: {} }),
+    submittedAttachments: [],
+  })
+  assert.equal(mergeCommand.result.kind, 'success', mergeCommand.result.text)
+  const mergedResults = await (await checked(await request(uri('list')))).json()
+  const mergedResult = mergedResults.results.find(item => mergeCommand.result.text.includes(item.id))
+  assert.ok(mergedResult, 'The registered command must save its actual 64-input result.')
+  const mergedPdf = Buffer.from(await (await checked(await request(uri('file', { resultId: mergedResult.id })))).arrayBuffer())
+  assert.equal(mergedPdf.subarray(0, 5).toString(), '%PDF-')
+  const actualBoxes = [...mergedPdf.toString('latin1').matchAll(/\/MediaBox\s*\[([^\]]+)\]/gu)]
+    .map(match => match[1].trim().split(/\s+/u).map(Number))
+  assert.deepEqual(actualBoxes, pageBoxes, 'All 128 pages retain the explicit input order.')
+  for (const { name, bytes } of originalPdfs) assert.deepEqual(await readFile(path.join(workspace, name)), bytes)
+  const tooMany = await rpc('commands/execute', {
+    agentId: sessionId,
+    line: '/docwen run ' + JSON.stringify({ action: 'process', capabilityId: 'merge.pdf.documents',
+      sources: [...orderedSources, orderedSources[0]], options: {} }),
+    submittedAttachments: [],
+  })
+  assert.equal(tooMany.result.kind, 'error')
+  assert.match(tooMany.result.text, /between 1 and 64 items/u)
+  assert.deepEqual((await (await checked(await request(uri('list')))).json()).results.map(item => item.id),
+    mergedResults.results.map(item => item.id), 'Rejected overflow must not create a result.')
+  console.log('The registered command merged 64 real PDFs into 128 ordered pages and rejected a 65th input without changing sources.')
   const fork = await rpc('session/fork', { request: { sessionId } })
   assert.notEqual(fork.sessionId, sessionId)
   const forkPreview = await (

@@ -1,5 +1,6 @@
 import type { Result, ResultPage } from './documents.js'
 import type { MachineCatalog } from './machine.js'
+import { MAX_FILES_PER_TASK } from './limits.js'
 
 type Json = Record<string, unknown>
 export type EntrySource =
@@ -70,7 +71,7 @@ function id(value: unknown): string {
   return value
 }
 function bounded<T>(value: unknown, parse: (item: unknown) => T): T[] {
-  if (!Array.isArray(value) || !value.length || value.length > 32) throw new Error('Choose between 1 and 32 items.')
+  if (!Array.isArray(value) || !value.length || value.length > MAX_FILES_PER_TASK) throw new Error(`Choose between 1 and ${MAX_FILES_PER_TASK} items.`)
   return value.map(parse)
 }
 
@@ -150,8 +151,8 @@ const parameters = {
     action: { type: 'string', enum: ['capabilities', 'results', 'export', 'process', 'cancel'] },
     capabilityId: { type: 'string', description: 'Use an ID advertised by capabilities. Optional to describe one capability.' },
     taskId: { type: 'string' }, before: { type: 'string', description: 'Next cursor from a previous results listing.' },
-    messageIds: { type: 'array', items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
-    sources: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    messageIds: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
+    sources: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
       kind: { type: 'string', enum: ['workspace', 'attachment', 'result'] }, path: { type: 'string', description: 'Requested workspace-relative file.' },
       attachmentId: { type: 'string' }, resultId: { type: 'string' }, artifactId: { type: 'string' },
     } } }, options: { type: 'object', additionalProperties: true, description: 'Options declared for the selected capability.' },
