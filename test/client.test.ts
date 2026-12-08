@@ -45,10 +45,12 @@ test('Markdown plus individually picked images is a single job with linked roles
   const encoded = wireIntent(job.intent)
   assert.ok(encoded.multipart && encoded.body instanceof FormData)
   assert.deepEqual(JSON.parse(String(encoded.body.get('intent'))).sources,[
-    {kind:'upload',field:'file0',role:'linked_resource'}, {kind:'workspace',path:'original.md'},
+    {kind:'upload',field:'file0',name:'local.png',role:'linked_resource'}, {kind:'workspace',path:'original.md'},
     {kind:'workspace',path:'assets/remote.png',role:'linked_resource'},
   ])
-  assert.equal(await (encoded.body.get('file0') as File).text(), 'PNG')
+  const part = encoded.body.get('file0') as File
+  assert.equal(part.name, 'file0')
+  assert.equal(await part.text(), 'PNG')
   assert.deepEqual(jobsFor(cap,[source,item('second.md'),photo],{}),[])
 })
 function delayed<T>() {
@@ -567,7 +569,7 @@ test('a remounted panel can submit its original ordered files and options only i
     assert.ok(init.body instanceof FormData)
     const request = JSON.parse(String(init.body.get('intent')))
     assert.equal(request.capabilityId, merged.capability_id)
-    assert.deepEqual(request.sources, [{ kind: 'workspace', path: 'second.pdf' }, { kind: 'upload', field: 'file1' }])
+    assert.deepEqual(request.sources, [{ kind: 'workspace', path: 'second.pdf' }, { kind: 'upload', field: 'file1', name: 'local.pdf' }])
     assert.deepEqual(request.options, { pages: [3, 1], offset_range: '2-4' })
     assert.equal(await (init.body.get('file1') as File).text(), 'original bytes')
     posted = true

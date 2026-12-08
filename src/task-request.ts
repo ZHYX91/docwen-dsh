@@ -10,7 +10,7 @@ export type RemoteSource = (
   | { kind: 'workspace'; path: string }
   | { kind: 'result'; resultId: string; artifactId: string }
   | { kind: 'attachment'; attachmentId: string; attachmentName?: string }) & InputPlacement
-type UploadSource = { kind: 'upload'; field: string } & InputPlacement
+type UploadSource = { kind: 'upload'; field: string; name: string } & InputPlacement
 export type TaskRequest<S = RemoteSource | UploadSource> =
   | { action: 'export'; messageIds: string[]; options: Json }
   | { action: 'process'; capabilityId: string; sources: S[]; options: Json }
@@ -35,12 +35,20 @@ function bounded<T>(value: unknown, parse: (item: unknown) => T): T[] {
     invalid('Choose between 1 and ' + MAX_FILES_PER_TASK + ' items.')
   return value.map(parse)
 }
+export function isRelativeWorkspacePath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\x00-\x1f]/u.test(value) &&
+    !/^(?:[\\/]|[a-z]:[\\/]|[a-z][a-z\d+.\-]*:[\\/]{2})/iu.test(value) && !value.split(/[\\/]/u).includes('..')
+}
+
 function relativePath(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 1024 || /[\x00-\x1f]/u.test(value) ||
-    /^[\\/]|^[a-z][a-z\d+.\-]*:/iu.test(value) || value.split(/[\\/]/u).includes('..'))
-    invalid('Choose a relative file path within the workspace.')
+  if (!isRelativeWorkspacePath(value)) invalid('Choose a relative file path within the workspace.')
   return value
 }
+
+export function isUploadField(value: unknown): value is string {
+  return typeof value === 'string' && /^file\d{1,2}$/u.test(value)
+}
+
 export function attachmentKey(id: string, name?: string): string {
   return JSON.stringify([id, name])
 }
@@ -81,8 +89,10 @@ function source(value: unknown, uploadsAllowed: boolean): RemoteSource | UploadS
         ...placement(s) }
     case 'upload':
       if (!uploadsAllowed) invalid('Choose an existing file or attachment for this operation.')
-      keys(s, [...common, 'field'])
-      return { kind: 'upload', field: identifier(s.field), ...placement(s) }
+      keys(s, [...common, 'field', 'name'])
+      if (!isUploadField(s.field) || !isInputFilename(s.name))
+        invalid('Choose an uploaded file by its basename.')
+      return { kind: 'upload', field: s.field, name: s.name, ...placement(s) }
     default: invalid('Unsupported DocWen source.')
   }
 }

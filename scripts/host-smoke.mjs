@@ -289,7 +289,7 @@ async function cancelPendingUpload(request, uri) {
   const body = new ReadableStream({
     start(controller) {
       controller.enqueue(new TextEncoder().encode(`--${boundary}\r\n` +
-        'Content-Disposition: form-data; name="file0"; filename="incomplete.docx"\r\n' +
+        'Content-Disposition: form-data; name="file0"; filename="file0"\r\n' +
         `Content-Type: ${docxMedia}\r\n\r\nPK`))
     },
   })
@@ -389,9 +389,9 @@ async function verifyHost({
   }
   console.log('Saved Word bytes survive changes and deletion; re-export checks the current workspace image.')
   const missingImageForm = new FormData()
-  missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }))
+  missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }), 'file0')
   missingImageForm.set('intent', JSON.stringify({
-    action: 'process', capabilityId: 'convert.markdown_source.to_docx', sources: [{ kind: 'upload', field: 'file0' }],
+    action: 'process', capabilityId: 'convert.markdown_source.to_docx', sources: [{ kind: 'upload', field: 'file0', name: 'with-image.md' }],
   }))
   const missingImage = await request(uri('run', {}, true), { method: 'POST', body: missingImageForm })
   assert.equal(missingImage.status, 422)
@@ -400,9 +400,9 @@ async function verifyHost({
   assert.doesNotMatch(missingImageIssue.error, /selected-image\.png/u)
 
   const importForm = new FormData()
-  importForm.set('file0', new File([docx], 'historic-reply.docx', { type: docxMedia }))
+  importForm.set('file0', new File([docx], 'historic-reply.docx', { type: docxMedia }), 'file0')
   importForm.set('intent', JSON.stringify({
-    action: 'process', capabilityId: 'convert.docx.to_markdown', sources: [{ kind: 'upload', field: 'file0' }],
+    action: 'process', capabilityId: 'convert.docx.to_markdown', sources: [{ kind: 'upload', field: 'file0', name: 'historic-reply.docx' }],
     options: { preserve_resources: true, image_mode: 'file', image_link_style: 'markdown_embed', recognize_text: false },
   }))
   const imported = await (

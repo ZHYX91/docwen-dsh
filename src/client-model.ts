@@ -114,8 +114,8 @@ export function wireIntent(intent: Intent): { body: BodyInit; multipart: boolean
     if (source.kind !== 'upload') return { ...source, ...assignment }
     multipart = true
     const field = 'file' + index
-    form.append(field, source.file, source.file.name)
-    return { kind: 'upload', field, ...assignment }
+    form.append(field, source.file, field)
+    return { kind: 'upload', field, name: source.file.name, ...assignment }
   })
   const value = JSON.stringify({ action: 'process', capabilityId: intent.capabilityId, options: intent.options, sources })
   if (!multipart) return { body: value, multipart: false }

@@ -151,6 +151,30 @@ test('workspace snapshot checks canonical containment before content and rejects
   }
 })
 
+test('workspace lookup interprets drive syntax according to the native workspace root', async () => {
+  const linux = { sessionId: 's', workspaceRoot: '/workspace' }
+  const windows = { sessionId: 's', workspaceRoot: 'C:\\workspace' }
+  const stat = { absolutePath: '/workspace/C:2026.pdf', bytes: 1, version: 'v' }
+  const files: WorkspaceFiles = {
+    scopeOf: async () => linux,
+    stat: async (scope, filename) => {
+      assert.equal(scope, linux)
+      assert.equal(filename, stat.absolutePath)
+      return stat
+    },
+    readBytes: async () => ({ ...stat, offset: 0, eof: true, data: Uint8Array.of(1) }),
+  }
+  assert.deepEqual(await readWorkspaceFile(files, linux, 'C:2026.pdf', 1, signal), Uint8Array.of(1))
+  for (const [scope, filename] of [
+    [windows, 'C:2026.pdf'],
+    [windows, 'D:\\invoice.pdf'],
+    [linux, stat.absolutePath],
+    [linux, 'https://example.test/invoice.pdf'],
+  ] as const) {
+    await assert.rejects(readWorkspaceFile(files, scope, filename, 1, signal), { code: 'invalid_request' })
+  }
+})
+
 test('registered commands and tools accept 64 ordered inputs and reject 65 before dispatch', async () => {
   const { command, tool, calls } = mount()
   const own = session('bounded-inputs')

@@ -35,7 +35,15 @@ const cap = (id: string, sources: string[], many = false) => ({
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
   convert = cap('convert.ofd.to_pdf', [OFD]),
-  exportWord = { ...cap(EXPORT, [MARKDOWN]), output_media_types: [DOCX] }
+  exportWord = {
+    ...cap(EXPORT, [MARKDOWN]),
+    input_shape: { slots: [
+      slot([MARKDOWN]),
+      { role: 'linked_resource', kind: 'resource', media_types: ['image/png'], min_items: 0 },
+    ] },
+    output_media_types: [DOCX],
+    options_schema: { type: 'object', properties: { markdown_resource_bindings: { type: 'object' } }, required: [] },
+  }
 
 test('discovers only real layout routes and prefers direct mixed merging', () => {
   assert.throws(() => layoutPlan([merge], [OFD, PDF]), /no Machine conversion/)
@@ -343,7 +351,7 @@ test('workspace and multipart names reach Machine under portable aliases without
   const { service, plannedInputNames } = harness(root, 'ok')
   const { routeHandler } = await import('../src/host.js')
   const dispatch = routeHandler(service)
-  const names = ['Chapter 1: Workspace.pdf', 'Chapter 2: Upload.pdf']
+  const names = ['Invoice:2026.pdf', 'Chapter 2: Upload.pdf']
   const actual = '/workspace/' + names[0]
   const data = new Uint8Array([1, 2, 3])
   service.ports.workspaceFiles.scopeOf = async (sessionId) => ({ sessionId, workspaceRoot: '/workspace' })
@@ -353,11 +361,11 @@ test('workspace and multipart names reach Machine under portable aliases without
     assert.equal(file, actual)
     return { ...stat, data, offset: 0, eof: true }
   }
-  const makeRequest = (name: string, logicalPath?: string) => {
+  const makeRequest = (name: string, logicalPath?: string, partName = 'file0', field = 'file0') => {
     const form = new FormData()
-    form.append('file0', new File([data], name))
+    form.append('file0', new File([data], name), partName)
     form.append('intent', JSON.stringify({ action: 'process', capabilityId: merge.capability_id,
-      sources: [{ kind: 'workspace', path: names[0] }, { kind: 'upload', field: 'file0', logicalPath }] }))
+      sources: [{ kind: 'workspace', path: names[0] }, { kind: 'upload', field, name, logicalPath }] }))
     return new Request('http://test/api/docwen-dsh/upload?sessionId=s&action=run', {
       method: 'POST', body: form, headers: { 'x-docwen-dsh': '1' },
     })
@@ -367,10 +375,74 @@ test('workspace and multipart names reach Machine under portable aliases without
     assert.equal(reply.status, 200)
     assert.equal((await reply.json()).label, names[0] + ' (+1)')
     assert.deepEqual(plannedInputNames, [['source-1-1.pdf', 'source-2-1.pdf']])
-    for (const request of [makeRequest('folder/' + names[1]), makeRequest(names[1], 'unsafe: Logical.pdf')]) {
+    for (const request of [
+      makeRequest('folder/' + names[1]),
+      makeRequest(names[1], 'unsafe: Logical.pdf'),
+      makeRequest(names[1], undefined, 'folder/file0'),
+      makeRequest(names[1], undefined, 'file0', 'file1'),
+    ]) {
       const rejected = await dispatch(request)
       assert.equal(rejected.status, 400)
       assert.equal((await rejected.json()).code, 'invalid_request')
+    }
+    assert.equal(plannedInputNames.length, 1)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('multipart basenames remain distinct in Markdown and support standard escaped resource paths', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-markdown-names-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const links = [
+    '![Quote](Progress%22.png)',
+    '![Literal](Progress%2522.png)',
+    '![Colon](Invoice%3A2026.png)',
+    '![Bare percent](<Progress 100%.png>)',
+    '![Escaped percent](Progress%20100%25.png)',
+  ]
+  const resources = [
+    ['Progress%22.png', 'literal'],
+    ['Progress".png', 'quote'],
+    ['Invoice:2026.png', 'colon'],
+    ['Progress 100%.png', 'percent'],
+  ]
+  function request(markdown: string) {
+    const form = new FormData()
+    const sources = [['note.md', markdown], ...resources].map(([name, content], i) => {
+      const field = 'file' + i
+      form.append(field, new File([content], name), field)
+      return { kind: 'upload', name, field }
+    })
+    form.set('intent', JSON.stringify({ action: 'process', capabilityId: EXPORT, sources }))
+    return new Request('http://test/api/docwen-dsh/upload?sessionId=s&action=run', {
+      method: 'POST', body: form, headers: { 'x-docwen-dsh': '1' },
+    })
+  }
+  try {
+    const reply = await dispatch(request(links.join('\n')))
+    const result = await reply.json()
+    assert.equal(reply.status, 200, JSON.stringify(result))
+    const saved = await service.store.read('s', result.id, result.primary, signal)
+    assert.deepEqual(plannedInputNames, [[
+      'note.md', 'images/asset-2.png', 'images/asset-3.png', 'images/asset-4.png', 'images/asset-5.png',
+    ]])
+    assert.equal(saved.bytes.toString(), [
+      '![Quote](images/asset-3.png)',
+      '![Literal](images/asset-2.png)',
+      '![Colon](images/asset-4.png)',
+      '![Bare percent](images/asset-5.png)',
+      '![Escaped percent](images/asset-5.png)',
+    ].join('\n') + 'literalquotecolonpercent')
+
+    for (const url of ['https://example.test/cover.png', '%2Fcover.png', '%2e%2e/cover.png', 'cover%00.png']) {
+      const rejected = await dispatch(request('![Cover](' + url + ')'))
+      assert.equal(rejected.status, 422)
+      assert.equal((await rejected.json()).code, 'linked_image_unavailable')
     }
     assert.equal(plannedInputNames.length, 1)
   } finally {
@@ -507,13 +579,13 @@ test('streams multipart files into the task directory under server-assigned path
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-upload-'))
   const signal = new AbortController().signal
   const form = new FormData()
-  form.set('file0', new File(['document'], '会议纪要.docx'))
+  form.set('file0', new File(['document'], '会议纪要.docx'), 'file0')
   form.set('intent', '{"action":"process"}')
   const request = new Request('http://test/upload', { method: 'POST', body: form })
   try {
     const received = await receiveUploads(request, request.headers.get('content-type')!, root, signal)
     assert.equal(received.intent, '{"action":"process"}')
-    assert.deepEqual(received.uploads.get('file0'), { name: '会议纪要.docx', path: path.join(root, 'file0'), size: 8 })
+    assert.deepEqual(received.uploads.get('file0'), { path: path.join(root, 'file0'), size: 8 })
     assert.equal(await readFile(path.join(root, 'file0'), 'utf8'), 'document')
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -647,17 +719,22 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
       signal = new AbortController().signal,
       id = randomUUID()
     try {
-      const files = ['z.pdf', 'b.ofd', 'a.pdf'].map(
-        (name, i) => new File([String.fromCharCode(90 - i)], name),
-      )
+      const names = ['z.pdf', 'b.ofd', 'a.pdf']
+      const uploads = new Map()
+      for (const [i] of names.entries()) {
+        const field = 'file' + i
+        const locator = path.join(root, field)
+        await writeFile(locator, String.fromCharCode(90 - i))
+        uploads.set(field, { path: locator, size: 1 })
+      }
       const input = {
         intent: {
           action: 'process',
           capabilityId: MIXED,
-          sources: files.map((_, i) => ({ kind: 'upload', field: String(i) })),
+          sources: names.map((name, i) => ({ kind: 'upload', field: 'file' + i, name })),
           options: {},
         },
-        uploads: new Map(files.map((f, i) => [String(i), f])),
+        uploads,
       }
       const result = service.submit('s', id, signal, async () => input)
       await assert.rejects(

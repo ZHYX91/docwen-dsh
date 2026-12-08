@@ -21,6 +21,7 @@ import {
   attachmentName,
   completedReply,
   readWorkspaceFile,
+  relativeImagePath,
   replyImages,
   selectAttachment,
   visibleAttachments,
@@ -57,7 +58,7 @@ import {
 } from './machine.js'
 import { fileMedia } from './media.js'
 import { DocWenIssue, permissionDenied, type IssueCode } from './issues.js'
-import { isInputFilename, parseTaskRequest, type TaskRequest } from './task-request.js'
+import { isRelativeWorkspacePath, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
@@ -77,8 +78,7 @@ export interface TaskPorts {
   }
 }
 type Scope = NonNullable<Awaited<ReturnType<WorkspaceFiles['scopeOf']>>>
-type Upload = File | StagedUpload
-export type OpenInput = { intent: unknown; uploads?: Map<string, Upload> }
+export type OpenInput = { intent: unknown; uploads?: Map<string, StagedUpload> }
 interface Operation {
   id: string
   progress: number
@@ -335,6 +335,15 @@ export class DocumentTasks {
         const { intent, uploads } = await open(signal, () => uploadRoot ??= this.store.staging(id))
         signal.throwIfAborted()
         const request = parseTaskRequest(intent, uploads !== undefined)
+        if (uploads) {
+          const fields = request.action === 'process'
+            ? request.sources.flatMap(source => source.kind === 'upload' ? [source.field] : [])
+            : []
+          if (!fields.length || fields.length !== uploads.size || new Set(fields).size !== fields.length ||
+            fields.some(field => !uploads.has(field))) {
+            throw new DocWenIssue('invalid_request', 'Each uploaded file must match one file selection.')
+          }
+        }
         return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, (n) => {
           const task = this.running.get(id)
           if (task) task.progress = Math.max(task.progress, Math.min(99, n))
@@ -359,7 +368,7 @@ export class DocumentTasks {
   private async loadSource(
     scope: Scope,
     desc: Json,
-    uploads: Map<string, Upload>,
+    uploads: Map<string, StagedUpload>,
     admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     limit = MAX_DOCUMENT,
@@ -378,10 +387,9 @@ export class DocumentTasks {
       const file = uploads.get(text(desc.field))
       if (!file) throw new DocWenIssue('file_not_found')
       if (file.size > limit) throw new DocWenIssue('input_too_large')
-      if (!isInputFilename(file.name)) throw new DocWenIssue('invalid_request', 'An uploaded filename must be a basename.')
-      name = file.name
+      name = text(desc.name)
       media = mediaFor(name)
-      bytes = file instanceof File ? new Uint8Array(await file.arrayBuffer()) : await readLimited(file.path, limit, signal)
+      bytes = await readLimited(file.path, limit, signal)
       if (bytes.byteLength !== file.size) throw new Error('The selected upload changed size.')
     } else if (desc.kind === 'result') {
       const result = await this.store.read(
@@ -509,11 +517,12 @@ export class DocumentTasks {
     let size = sources.reduce((n, s) => n + s.bytes.length, 0)
     for (const { token, url } of targets) {
       if (paths.has(token)) continue
-      const relative = decodeURIComponent(url).replaceAll('\\', '/')
-      if (!relative || /^(?:[a-z][a-z\d+.\-]*:|\/)/iu.test(relative) || relative.includes('\0')) {
-        throw new Error('Markdown images must use a relative path to a selected or session resource.')
-      }
-      const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.logicalPath ?? source.name), relative))
+      const relative = relativeImagePath(url)
+      const logical = path.posix.join(path.posix.dirname(source.logicalPath ?? source.name), relative)
+      const workspaceTarget = desc.kind === 'workspace'
+        ? path.posix.join(path.posix.dirname(text(desc.path).replaceAll('\\', '/')), relative)
+        : undefined
+      if (!isRelativeWorkspacePath(workspaceTarget ?? logical)) throw new DocWenIssue('linked_image_unavailable')
       let image = resources.get(logical)
       if (!image) {
         const selected = sources.filter((s) => s !== source && (s.logicalPath ?? s.name) === logical && IMAGE_MEDIA.has(s.media))
@@ -528,12 +537,10 @@ export class DocumentTasks {
         if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')
         image = selected[0]
         if (!image) {
-          if (desc.kind === 'workspace') {
-            const base = text(desc.path).replaceAll('\\', '/')
-            const target = path.posix.join(path.posix.dirname(base), relative)
+          if (workspaceTarget !== undefined) {
             image = await this.loadSource(
               scope,
-              { kind: 'workspace', path: target },
+              { kind: 'workspace', path: workspaceTarget },
               new Map(),
               [],
               signal,
@@ -582,7 +589,7 @@ export class DocumentTasks {
     taskId: string,
     scope: Scope,
     intent: TaskRequest,
-    uploads: Map<string, Upload>,
+    uploads: Map<string, StagedUpload>,
     admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
     progress: (n: number) => void,

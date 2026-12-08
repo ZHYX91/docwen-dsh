@@ -3,7 +3,7 @@ import path from 'node:path'
 import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
 import { DocWenIssue } from './issues.js'
 import { object, objects, text } from './machine.js'
-import { attachmentKey, isInputFilename } from './task-request.js'
+import { attachmentKey, isInputFilename, isRelativeWorkspacePath } from './task-request.js'
 
 type Json = Record<string, unknown>
 export type AdmittedAttachment = { type: 'file' | 'image'; attachment: Json }
@@ -26,12 +26,13 @@ function pathApi(root: string) {
   return root.startsWith('/') ? path.posix : path.win32
 }
 
-function workspacePath(scope: WorkspaceScope, requested: string): string {
+function workspacePath(scope: WorkspaceScope, requested: string, trustedAbsolute: boolean): string {
   const root = scope.workspaceRoot
   const api = pathApi(root)
-  if (!api.isAbsolute(root) || !requested || requested.includes('\0') ||
-      (!api.isAbsolute(requested) && /^[a-z][a-z\d+.\-]*:/iu.test(requested))) {
-    throw new Error('Select a regular file inside this conversation’s workspace.')
+  const relativeName = isRelativeWorkspacePath(requested) && (api !== path.win32 || !/^[a-z]:/iu.test(requested))
+  const nativeAbsolute = trustedAbsolute && api.isAbsolute(requested) && !/[\x00-\x1f]/u.test(requested)
+  if (!api.isAbsolute(root) || (!relativeName && !nativeAbsolute)) {
+    throw new DocWenIssue('invalid_request', 'Select a relative file inside this conversation’s workspace.')
   }
   const absolute = api.resolve(root, requested)
   const relative = api.relative(root, absolute)
@@ -45,11 +46,12 @@ function workspacePath(scope: WorkspaceScope, requested: string): string {
  * host-resolved identity before transferring any bytes, then verify the snapshot. */
 export async function readWorkspaceFile(
   files: WorkspaceFiles, scope: WorkspaceScope, requested: string, limit: number, signal: AbortSignal,
+  trustedAbsolute = false,
 ): Promise<Uint8Array> {
   signal.throwIfAborted()
-  const candidate = workspacePath(scope, requested)
+  const candidate = workspacePath(scope, requested, trustedAbsolute)
   const stat = await files.stat(scope, candidate, signal)
-  const canonical = workspacePath(scope, stat.absolutePath)
+  const canonical = workspacePath(scope, stat.absolutePath, true)
   if (!pathApi(scope.workspaceRoot).isAbsolute(stat.absolutePath) || !stat.version ||
       (stat.bytes !== undefined && (!Number.isSafeInteger(stat.bytes) || stat.bytes < 0))) {
     throw new Error('The workspace file identity is unavailable.')
@@ -181,6 +183,17 @@ interface ResolvedImage {
 
 const MAX_IMAGE = 16 * 1024 * 1024
 
+export function relativeImagePath(url: string): string {
+  // A URI scheme belongs to the authored URL. A percent-encoded colon in a filename does not.
+  if (/^[a-z][a-z\d+.\-]*:/iu.test(url)) throw new DocWenIssue('linked_image_unavailable')
+  let decoded
+  try { decoded = decodeURIComponent(url.replace(/%(?![a-f\d]{2})/giu, '%25')).replaceAll('\\', '/') }
+  catch { throw new DocWenIssue('linked_image_unavailable') }
+  if (!decoded || /^(?:[a-z]:)?\//iu.test(decoded) || /[\x00-\x1f]/u.test(decoded))
+    throw new DocWenIssue('linked_image_unavailable')
+  return decoded
+}
+
 export async function replyImages(
   markdown: string, refs: Json[], store: ImageStore, files: WorkspaceFiles,
   scope: WorkspaceScope, signal: AbortSignal,
@@ -197,9 +210,12 @@ export async function replyImages(
     let raw = url
     const scoping = `dsh-resource://file/session/${scope.sessionId}/`
     if (raw.startsWith(scoping)) raw = raw.slice(scoping.length)
-    if (raw.startsWith('file:')) raw = fileURLToPath(raw)
-    else if (!api.isAbsolute(raw)) raw = decodeURIComponent(raw)
     const attachmentId = raw.startsWith('dsh-attachment:') ? raw.slice('dsh-attachment:'.length) : undefined
+    if (raw.startsWith('file:')) {
+      const file = new URL(raw)
+      if (file.hostname && file.hostname !== 'localhost') throw new DocWenIssue('linked_image_unavailable')
+      raw = fileURLToPath(file)
+    } else if (attachmentId === undefined && !api.isAbsolute(raw)) raw = path.posix.normalize(relativeImagePath(raw))
     const canonical = api.isAbsolute(raw) ? api.normalize(raw) : null
     const ref = refs.find(candidate => {
       if (attachmentId !== undefined) return candidate.attachmentId === attachmentId
@@ -222,13 +238,11 @@ export async function replyImages(
       }
       if (bytes.byteLength !== ref.bytes) throw new DocWenIssue('linked_image_unavailable')
     } else {
-      if (/^[a-z][a-z+.-]*:/i.test(raw) && !api.isAbsolute(raw)) {
-        throw new DocWenIssue('linked_image_unavailable')
-      }
+      if (attachmentId !== undefined) throw new DocWenIssue('linked_image_unavailable')
       media = IMAGE_TYPES[api.extname(raw).toLowerCase()]
       if (!media) throw new Error(`An image uses an unsupported format: ${url.slice(0, 150)}`)
       try {
-        bytes = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal)
+        bytes = await readWorkspaceFile(files, scope, raw, MAX_IMAGE, signal, canonical !== null)
       } catch {
         signal.throwIfAborted()
         throw new DocWenIssue('linked_image_unavailable')
