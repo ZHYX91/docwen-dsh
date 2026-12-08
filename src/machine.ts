@@ -164,6 +164,7 @@ async function withMachine<T>(
       if (response.error) {
         const err = object(response.error)
         const detail = objectOrEmpty(objectOrEmpty(err.data).task_error)
+        if (detail.code === 'proofread_no_rules_enabled') throw new DocWenIssue('proofread_no_rules_enabled')
         const code = typeof detail.code === 'string' ? ` (${detail.code})` : ''
         throw new Error(`${method}${code}: ${text(err.message)}`)
       }
@@ -287,7 +288,13 @@ export async function runMachine(
         continue
       }
       if (message.method === 'task/cancelled') throw new DocWenIssue('request_cancelled')
-      if (message.method === 'task/failed') throw new Error(text(object(params.error).message))
+      if (message.method === 'task/failed') {
+        const error = object(params.error)
+        if (error.code === 'proofread_no_rules_enabled') throw new DocWenIssue('proofread_no_rules_enabled')
+        if (error.code === 'PDF-SPLIT-INVALID-INPUT') throw new DocWenIssue('pdf_split_invalid_pages')
+        if (error.code === 'PDF-SPLIT-UNSUPPORTED-SHARED-FIELDS') throw new DocWenIssue('pdf_split_shared_fields')
+        throw new Error(text(error.message))
+      }
       if (message.method !== 'task/completed') throw new Error('Unexpected DocWen task notification.')
       return { taskId, bundle: object(params.bundle), diagnostics: objects(params.diagnostics) }
     }

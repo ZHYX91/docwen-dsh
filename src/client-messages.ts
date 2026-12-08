@@ -31,6 +31,11 @@ const messages: Record<UiIssueCode, [string, string]> = {
   linked_image_unavailable: ['A linked image could not be read. Check that it is available in this conversation or its workspace, then try again.',
     '有一张引用的图片无法读取。请确认图片在当前会话或工作区中可以打开，再重试。'],
   markdown_image_missing: ['Add the images linked from the Markdown file, then try again.', '请一并添加 Markdown 引用的图片，再重试。'],
+  pdf_split_invalid_pages: ['Choose pages that exist in the PDF and leave at least one page unselected. A one-page PDF cannot be split.',
+    '请选择文件中实际存在的页码，并至少留出一页。只有一页的 PDF 无法拆分。'],
+  pdf_split_shared_fields: ['This PDF has form fields shared across pages and cannot be split safely.',
+    '这份 PDF 的多页共用表单字段，DocWen 无法安全拆分。'],
+  proofread_no_rules_enabled: ['Enable at least one proofreading check and try again.', '请至少启用一项校对检查，再重试。'],
   invalid_request: ['Check the selected files and options, then try again.', '请检查所选文件和选项后重试。'],
   unsupported_operation: ['DocWen cannot use this operation for the selected files. Choose a different operation or files.',
     '当前操作不适用于所选文件。请更换操作或文件。'],
@@ -43,8 +48,8 @@ const messages: Record<UiIssueCode, [string, string]> = {
   preview_failed: ['The file could not be previewed. Open the original file or download the saved result.',
     '无法预览这份文件。请打开原文件或下载已保存的结果。'],
   sections_unavailable: ['No sections are available. Try opening another document.', '没有可选章节。请尝试打开另一份文档。'],
-  proofread_skipped: ['The file was saved. DocWen could not run the requested proofreading checks.',
-    '文件已保存，DocWen 未能执行所选的校对检查。'],
+  proofread_skipped: ['The file was saved without proofreading. Enable at least one check to run proofreading.',
+    '文件已保存，但未执行校对。需要校对时，请至少启用一项检查。'],
   saved_with_warnings: ['The file was saved with a warning. Open the result to check it.', '文件已保存。请打开结果，检查内容是否符合预期。'],
 }
 

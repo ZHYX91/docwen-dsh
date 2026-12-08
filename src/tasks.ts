@@ -694,7 +694,8 @@ export class DocumentTasks {
           collected,
           output,
           warnings: terminal.diagnostics.flatMap((diagnostic) => {
-            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED') return ['proofread_skipped']
+            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
+              return ['proofread_skipped']
             return diagnostic.severity === 'warning' ? ['saved_with_warnings'] : []
           }),
         }

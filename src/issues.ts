@@ -16,6 +16,9 @@ const messages = {
   file_access_denied: 'Harness could not access the selected file.',
   linked_image_unavailable: 'A linked image could not be read. Check that it is available in the conversation or its workspace.',
   markdown_image_missing: 'Add the images linked from the Markdown file, then try again.',
+  pdf_split_invalid_pages: 'Choose pages that exist in the PDF and leave at least one page unselected. A one-page PDF cannot be split.',
+  pdf_split_shared_fields: 'This PDF has form fields shared across pages and cannot be split safely.',
+  proofread_no_rules_enabled: 'Enable at least one proofreading check and try again.',
   invalid_request: 'Check the files and options selected for the task.',
   unsupported_operation: 'The installed DocWen cannot run this operation with these settings.',
   session_unavailable: 'The conversation is no longer available. Reopen it and try again.',
@@ -55,5 +58,7 @@ export const issueStatus: Record<IssueCode, number> = {
   task_busy: 409, result_already_saved: 409, process_exit_unconfirmed: 409, result_unconfirmed: 409,
   input_too_large: 413, file_not_found: 404, file_access_denied: 403,
   invalid_request: 400, unsupported_operation: 422, session_unavailable: 404, linked_image_unavailable: 422, markdown_image_missing: 422,
+  pdf_split_invalid_pages: 422, pdf_split_shared_fields: 422,
+  proofread_no_rules_enabled: 422,
   request_cancelled: 499, task_timeout: 504, operation_failed: 422,
 }

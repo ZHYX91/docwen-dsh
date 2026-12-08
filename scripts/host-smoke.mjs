@@ -461,6 +461,16 @@ async function verifyHost({
     assert.match(document, /<(?:[\w.-]+:)?commentReference(?=[\s/>])/u, 'A comment must be anchored in the delivered document.')
     assert.deepEqual(await readFile(docxPath), docx)
     console.log('validate.docx returned a Word comment for the unmatched parenthesis and preserved the original.')
+    const noRules = await request(uri('run'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...intent, options: {
+        enable_symbol_pairing: false, enable_symbol_correction: false,
+        enable_typos_rule: false, enable_sensitive_word: false,
+      } }),
+    })
+    assert.equal(noRules.status, 422)
+    assert.equal((await noRules.json()).code, 'proofread_no_rules_enabled')
   } else {
     console.log('This Core does not advertise runnable validate.docx.')
   }
@@ -531,6 +541,16 @@ async function verifyHost({
   const inputPdf = twoPagePdf()
   const inputPdfPath = path.join(workspace, 'two-pages.pdf')
   await writeFile(inputPdfPath, inputPdf)
+  const rejectedSplit = await request(uri('run'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'process', capabilityId: 'split.pdf.partition',
+      sources: [{ kind: 'workspace', path: 'two-pages.pdf' }], options: { pages: [1, 2] },
+    }),
+  })
+  assert.equal(rejectedSplit.status, 422)
+  assert.equal((await rejectedSplit.json()).code, 'pdf_split_invalid_pages')
   const split = await (await checked(await request('/api/docwen-smoke-tool?case=split', { method: 'POST' }))).json()
   assert.equal(split.successful, true)
   assert.equal(split.deliveries.length, 1)
