@@ -287,14 +287,11 @@ export class DocumentTasks {
     const byId = new Map(result.files.map((file) => [file.id, file]))
     const primary = byId.get(result.primary)
     if (!primary) return []
-    const entries = result.entries.map((entry) => byId.get(entry.artifact_id))
-    // A PDF split contains independent documents; a preferred entry is not
-    // the entire result. Bundles with linked resources remain available in the panel ZIP.
-    const selected =
-      entries.length > 1 && entries.length === result.files.length &&
-      entries.every((file) => file?.kind === 'document' && file.media === PDF)
-        ? entries
-        : [primary]
+    const entries = result.entries
+      .filter(entry => entry.preferred || entry.role !== 'supplementary')
+      .map(entry => byId.get(entry.artifact_id))
+    // Deliver independent outputs in order. The panel retains the complete bundle.
+    const selected = !result.relations.length && entries.length ? entries : [primary]
     const delivered = []
     for (const file of selected) {
       if (!file) throw new Error('A saved result entry is missing.')

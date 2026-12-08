@@ -673,8 +673,13 @@ test('handles the DSH web bridge origin and requires an explicit same-host mutat
   }
 })
 
-for (const preferred of [false, true]) {
-  test(`native delivery includes ordered PDF peers (preferred second: ${preferred})`, async () => {
+for (const [extension, media, kind, role, preferred] of [
+  ['pdf', 'application/pdf', 'document', 'primary', false],
+  ['pdf', 'application/pdf', 'document', 'primary', true],
+  ['csv', 'text/csv', 'resource', 'worksheet', true],
+  ['png', 'image/png', 'resource', 'image', false],
+] as const) {
+  test(`native delivery includes ordered ${extension} peers (preferred second: ${preferred})`, async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-peer-delivery-'))
     const { service } = harness(root, 'ok')
     const signal = new AbortController().signal
@@ -687,26 +692,32 @@ for (const preferred of [false, true]) {
       const expected = peerSplit.entries.map((_, index) => Buffer.from(`%PDF-1.7
 % section ${index + 1}
 `))
-      const artifacts = await Promise.all(peerSplit.artifacts.map(async (item, index) => {
+      const artifacts: typeof peerSplit.artifacts = await Promise.all(peerSplit.artifacts.map(async (item, index) => {
         await writeFile(path.join(producer, item.locator), expected[index])
-        return { ...item, size_bytes: expected[index].length, sha256: hash(expected[index]) }
+        return { ...item, kind, media_type: media, logical_path: item.logical_path.replace(/\.pdf$/u, '.' + extension),
+          size_bytes: expected[index].length, sha256: hash(expected[index]) }
       }))
-      const bundle = {
-        ...peerSplit, artifacts: artifacts.reverse(),
-        entries: peerSplit.entries.map((entry, index) => ({ ...entry, preferred: preferred && index === 1 })).reverse(),
+      const entries: typeof peerSplit.entries = peerSplit.entries.map((entry, index) => ({ ...entry, role, preferred: preferred && index === 1 }))
+      if (extension === 'csv') {
+        const audit = Buffer.from('{"fixture":true}')
+        await writeFile(path.join(producer, 'audit.json'), audit)
+        artifacts.push({ ...artifacts[0], artifact_id: 'audit', kind: 'resource', media_type: 'application/json',
+          locator: 'audit.json', logical_path: 'audit.json', size_bytes: audit.length, sha256: hash(audit) })
+        entries.push({ artifact_id: 'audit', role: 'supplementary', ordinal: 2, preferred: false })
       }
+      const bundle = { ...peerSplit, artifacts: artifacts.reverse(), entries: entries.reverse() }
       const collection = await collectBundle(bundle, bundle.task_id, producer, outputs, undefined, signal)
       assert.equal(collection.primary, ids[preferred ? 1 : 0])
       const result = { ...collection, id: randomUUID(), label: 'Split PDF', created: new Date().toISOString(), warnings: [] }
       await service.store.publish('s', staging, result, signal)
       const files = await service.delivery('s', result.id, signal)
-      assert.deepEqual(files.map(f => path.basename(f.path)), ['part-001.pdf', 'part-002.pdf'])
+      assert.deepEqual(files.map(f => path.basename(f.path)), ['part-001.' + extension, 'part-002.' + extension])
       assert.deepEqual(await Promise.all(files.map(f => readFile(f.path))), expected)
       assert.deepEqual(await Promise.all(peerSplit.artifacts.map(f => readFile(path.join(producer, f.locator)))), expected)
 
       await writeFile(files[1].path, 'Invalid second file')
       await assert.rejects(service.delivery('s', result.id, signal), /changed|integrity/i)
-      assert.equal((await service.store.get('s', result.id)).result.files.length, 2)
+      assert.equal((await service.store.get('s', result.id)).result.files.length, extension === 'csv' ? 3 : 2)
     } finally {
       await service.dispose()
       await rm(root, { recursive: true, force: true })
