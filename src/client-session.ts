@@ -1,3 +1,4 @@
+import { requestIssue } from './client-messages.js'
 import type { Result, ResultPage } from './documents.js'
 import { api, HttpFailure, identifier, json, shifted, wireIntent, type Attachment, type Catalog, type Item, type Job, type OptionDrafts, type Options, type Reply } from './client-model.js'
 
@@ -21,7 +22,18 @@ export interface Active {
   phase?: 'awaiting_exit'
   progress?: number | { completed?: number; total?: number; message?: string }
 }
+interface Connection {
+  status: 'idle' | 'checking' | 'ready' | 'failed'
+  version?: string
+  code?: string
+}
+interface SessionStatus {
+  active: Active | null
+  resultRevision: string
+}
+type ErrorSource = 'results' | 'status' | 'attachments' | 'request'
 interface State {
+  connection: Connection
   results: Result[]
   resultsCursor?: string
   catalog?: Catalog
@@ -39,7 +51,8 @@ interface State {
   exportOptionDrafts: Record<string, OptionDrafts>
 }
 function initialState(): State {
-  return { results: [], attachments: [], jobs: [], replies: [], active: null, running: false, stopping: false,
+  return { connection: { status: 'idle' }, results: [], attachments: [], jobs: [], replies: [],
+    active: null, running: false, stopping: false,
     workbench: { items: [], path: '', selected: '', options: {}, optionDrafts: {}, preview: '' },
     resultViews: {}, exportOptions: {}, exportOptionDrafts: {} }
 }
@@ -49,6 +62,16 @@ function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job 
   return { ...job, intent, status, resultId }
 }
 
+// The list endpoint orders cursors by publication time, then by result ID.
+function cursorReached(next: string, end: string) {
+  if (next === end) return true
+  const [nextTime, nextId] = next.split(':')
+  const [endTime, endId] = end.split(':')
+  if (!nextTime || !endTime || !nextId || !endId) return false
+  return Number(nextTime) < Number(endTime) ||
+    (nextTime === endTime && nextId.localeCompare(endId) <= 0)
+}
+
 export class SessionBinding {
   private listeners = new Set<() => void>()
   // The host unmounts panel sections when docking room changes or the panel hides.
@@ -56,6 +79,10 @@ export class SessionBinding {
   private state: State = initialState()
   private revision = 0
   private resultSequence = 0
+  private pendingResultFetches = 0
+  private errorSource?: ErrorSource
+  private observedResultRevision?: string
+  private olderPagesLoaded = false
   private attachmentSequence = 0
   private sequence = 0
   private disposed = false
@@ -69,6 +96,11 @@ export class SessionBinding {
     if (this.disposed) return
     this.state = { ...this.state, ...changes }
     this.listeners.forEach(fn => fn())
+  }
+  private setError(source: ErrorSource, error?: string) {
+    if (this.disposed || (error === undefined && source !== this.errorSource)) return
+    this.errorSource = error === undefined ? undefined : source
+    if (error !== this.state.error) this.set({ error })
   }
   updateWorkbench(changes: Partial<WorkbenchDraft>) {
     this.set({ workbench: { ...this.state.workbench, ...changes } })
@@ -87,10 +119,13 @@ export class SessionBinding {
     return api(this.sessionId, action, fields, upload)
   }
   refreshCatalog = async (force = false) => {
-    if (this.state.catalog && !force) return
+    if (this.disposed || (this.state.connection.status === 'ready' && !force)) return
     if (this.loading) return this.loading
+    this.set({ connection: { status: 'checking' } })
     this.loading = json<Catalog>(this.url('catalog'), { signal: this.lifecycle.signal })
-      .then(catalog => this.set({ catalog, error: undefined })).catch(error => this.set({ error: String(error) }))
+      .then(catalog => this.set({ catalog, connection: { status: 'ready', version: catalog.version } }))
+      .catch(error => this.set({ catalog: undefined,
+        connection: { status: 'failed', code: requestIssue(error, 'docwen_unavailable') } }))
       .finally(() => { this.loading = undefined })
     return this.loading
   }
@@ -99,39 +134,70 @@ export class SessionBinding {
     const before = this.state.resultsCursor
     if (before) return this.fetchResults(this.lifecycle.signal, before)
   }
-  private async fetchResults(signal: AbortSignal, before?: string) {
+  private async fetchResults(signal: AbortSignal, before?: string): Promise<boolean> {
     const revision = this.revision
     const sequence = ++this.resultSequence
-    const isCurrent = () => !signal.aborted && revision === this.revision && sequence === this.resultSequence
+    const isCurrent = () => !this.disposed && !signal.aborted &&
+      revision === this.revision && sequence === this.resultSequence
+    const end = this.state.resultsCursor
+    if (!isCurrent()) return false
+    this.pendingResultFetches++
     try {
-      const page = await json<ResultPage>(this.url('list', before ? { before } : {}), { signal })
-      if (!isCurrent()) return
-      if (!before) this.set({ results: page.results, resultsCursor: page.next })
-      else {
-        const seen = new Set(this.state.results.map(result => result.id))
-        this.set({ results: [...this.state.results, ...page.results.filter(result => !seen.has(result.id))],
-          resultsCursor: page.next })
-      }
-    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
+      const results = before ? [...this.state.results] : []
+      const seen = new Set(results.map(result => result.id))
+      const cursors = new Set<string>()
+      let next = before
+      do {
+        const page = await json<ResultPage>(this.url('list', next ? { before: next } : {}), { signal })
+        if (!isCurrent()) return false
+        for (const result of page.results) {
+          if (seen.has(result.id)) continue
+          seen.add(result.id)
+          results.push(result)
+        }
+        next = page.next
+        if (!next || before || !this.olderPagesLoaded || (end && cursorReached(next, end))) break
+        if (cursors.has(next)) throw new Error('Repeated results cursor.')
+        cursors.add(next)
+      } while (true)
+      // Revisit loaded pages from the head so deleted results disappear and
+      // inserts that cross page boundaries leave one continuous list.
+      if (before) this.olderPagesLoaded = true
+      else if (!results.length) this.olderPagesLoaded = false
+      this.set({ results, resultsCursor: next })
+      this.setError('results')
+      return true
+    } catch (error) {
+      if (isCurrent()) this.setError('results', requestIssue(error))
+      return false
+    } finally {
+      this.pendingResultFetches--
+    }
   }
   refreshAttachments = async (signal: AbortSignal) => {
     const sequence = ++this.attachmentSequence
     const isCurrent = () => !signal.aborted && !this.disposed && sequence === this.attachmentSequence
     try {
       const attachments = await json<Attachment[]>(this.url('attachments'), { signal })
-      if (isCurrent()) this.set({ attachments })
-    } catch (error) { if (isCurrent()) this.set({ error: String(error) }) }
+      if (isCurrent()) {
+        this.set({ attachments })
+        this.setError('attachments')
+      }
+    } catch (error) { if (isCurrent()) this.setError('attachments', requestIssue(error)) }
   }
   refreshActive = async (signal: AbortSignal) => {
     const generation = ++this.sequence
+    const isCurrent = () => !signal.aborted && !this.disposed && generation === this.sequence
     try {
-      const active = await json<Active | null>(this.url('active'), { signal })
-      if (signal.aborted || this.disposed || generation !== this.sequence) return
-      const previous = this.state.active
-      if (active || previous) this.set({ active })
-      if (previous && !active && !this.state.running) await this.refreshResults(signal)
+      const { active, resultRevision } = await json<SessionStatus>(this.url('status'), { signal })
+      if (!isCurrent()) return
+      if (typeof resultRevision !== 'string') throw new Error('Missing result revision.')
+      if (active || this.state.active) this.set({ active })
+      this.setError('status')
+      if (resultRevision !== this.observedResultRevision && !this.state.running && !this.pendingResultFetches &&
+        await this.refreshResults(signal) && isCurrent()) this.observedResultRevision = resultRevision
     } catch (error) {
-      if (!signal.aborted && !this.disposed && generation === this.sequence) this.set({ error: String(error) })
+      if (isCurrent()) this.setError('status', requestIssue(error))
     }
   }
   toggle(reply: Reply) {
@@ -156,6 +222,7 @@ export class SessionBinding {
     if (this.disposed || this.state.running || this.state.active || !jobs.length) return
     const queue = retry ? jobs.map(j => (j.status === 'failed' || j.status === 'uncertain') ? { ...j, status: 'queued' as const, error: undefined } : j) : [...jobs]
     if (!queue.some(j => j.status === 'queued')) return
+    this.errorSource = undefined
     this.set({ jobs: queue, running: true, stopping: false, error: undefined })
     try {
       for (let index = 0; index < queue.length; index++) {
@@ -197,7 +264,8 @@ export class SessionBinding {
             queue[index] = finish(queue[index], 'cancelled')
           } else {
             const rejected = error instanceof HttpFailure && [400, 403, 404, 413, 422].includes(error.status)
-            queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain', error: String(error) }
+            queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
+              error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }
           }
         } finally {
           this.request = undefined
@@ -218,7 +286,8 @@ export class SessionBinding {
         if (this.state.busyId === taskId) this.request?.abort()
         await this.refreshResults()
       }
-    } catch (error) { this.set({ error: String(error), stopping: false }) }
+      this.setError('request')
+    } catch (error) { this.setError('request', requestIssue(error)); this.set({ stopping: false }) }
     finally { if (!this.state.running) this.set({ stopping: false }) }
   }
   async remove(resultId: string) {
@@ -229,7 +298,8 @@ export class SessionBinding {
       const resultViews = { ...this.state.resultViews }
       delete resultViews[resultId]
       this.set({ results: this.state.results.filter(r => r.id !== resultId), resultViews })
-    } catch (error) { this.set({ error: String(error) }) }
+      this.setError('request')
+    } catch (error) { this.setError('request', requestIssue(error)) }
   }
   private post(action: string, params: unknown) {
     return json<{ ok: boolean }>(this.url(action), { method: 'POST',

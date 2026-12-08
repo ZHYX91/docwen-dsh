@@ -36,7 +36,13 @@ async function openPanel(page) {
   const toggle = page.locator('[data-session-panel-toggle]:visible')
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
   await page.getByRole('heading', { name: 'DocWen', exact: true }).waitFor()
+  await page.locator('[data-docwen-connection="ready"]').waitFor({ state: 'visible' })
   await page.getByLabel('Local files').waitFor({ state: 'visible' })
+}
+
+async function showMoreOptions(container) {
+  const summary = container.locator('summary').filter({ hasText: /^More options$/ }).first()
+  if (!(await summary.evaluate(button => button.parentElement.open))) await summary.click()
 }
 
 async function assertPanelFieldsFit(page) {
@@ -106,8 +112,26 @@ async function checkBrowser(host) {
     await page.goto(host.entryUrl)
     await openFixture(page, host.sessionId)
     await capture(page, 'historical-reply')
-    step = 'retaining unfinished page numbers when the host remounts the panel'
+    step = 'recovering an unavailable DocWen connection'
+    const catalogRoute = '**/api/docwen-dsh?*'
+    const missingCore = async route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'catalog') return route.fallback()
+      await route.fulfill({ status: 404, json: { error: 'synthetic private process detail', code: 'docwen_not_found' } })
+    }
+    await page.route(catalogRoute, missingCore)
+    try {
+      const toggle = page.locator('[data-session-panel-toggle]:visible')
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+      const failure = page.locator('[data-docwen-connection="failed"]')
+      await failure.waitFor()
+      assert.match(await failure.innerText(), /not found on the computer running Harness/)
+      assert.doesNotMatch(await failure.innerText(), /synthetic private process detail/)
+      await capture(page, 'connection-needs-setup')
+    } finally { await page.unroute(catalogRoute, missingCore) }
+    await page.getByRole('button', { name: 'Check again', exact: true }).click()
     await openPanel(page)
+    await capture(page, 'connection-ready')
+    step = 'retaining unfinished page numbers when the host remounts the panel'
     await page.getByLabel('Local files').setInputFiles({ name: 'page-draft.pdf', mimeType: 'application/pdf', buffer: twoPagePdf() })
     const partition = host.catalog.capabilities.find(cap => cap.options_schema.properties?.pages && cap.options_schema.required?.includes('pages'))
     assert.ok(partition, 'The installed Core must expose a page-selection operation')
@@ -137,6 +161,7 @@ async function checkBrowser(host) {
     step = 'retaining unfinished numeric options and their constraints across panel remounts'
     await page.getByLabel('Local files').setInputFiles({ name: 'numeric-draft.pdf', mimeType: 'application/pdf', buffer: twoPagePdf() })
     await page.getByRole('combobox', { name: /^Operation/ }).selectOption('convert.pdf.to_markdown')
+    await showMoreOptions(page.locator('[data-docwen-workbench]'))
     const dpi = page.getByLabel('Render resolution (DPI)', { exact: true })
     await dpi.fill('200')
     await dpi.selectText()
@@ -191,6 +216,7 @@ async function checkBrowser(host) {
     await action.click()
     await dialog.getByText('Source Markdown and referenced images', { exact: true }).click()
     assert.match(await dialog.locator('pre').innerText(), /historic reply/i)
+    await showMoreOptions(dialog)
     await dialog.getByLabel('Template', { exact: true }).selectOption({ index: 1 })
     await capture(page, 'export-source-and-template')
     const exportId = await runFromButton(page, host.sessionId, dialog.getByRole('button', { name: 'Export Word', exact: true }))
@@ -366,6 +392,15 @@ async function checkBrowser(host) {
     assert.ok(events.some(event => event.type === 'command/done' && event.data.commandId === invocation.data.commandId && event.data.kind === 'success'))
     assert.equal(events.filter(event => event.type === 'turn/start').length, 1, 'The fixture must remain the only model turn')
     console.log('Browser: saved result reopened; only the selected section was added to the draft; no further turn started.')
+    step = 'discovering a saved result created outside the open panel'
+    const response = await host.request(host.uri('run'), {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+      body: JSON.stringify({ action: 'export', messageIds: [host.messageId], options: {} }),
+      signal: AbortSignal.timeout(CORE_RESPONSE_TIMEOUT),
+    })
+    assert.ok(response.ok(), 'External export failed')
+    const external = await response.json()
+    await page.locator('[data-docwen-results] a[download][href*="resultId=' + external.id + '"]').first().waitFor()
     step = 'preserving unavailable options after catalog refresh'
     optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
     console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')

@@ -1,6 +1,6 @@
 {
   "name": "@zhyx91/docwen-dsh",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -30,7 +30,7 @@
     "README.zh-CN.md"
   ],
   "engines": {
-    "dsh": "0.2.3-alpha.2 || 0.2.3-alpha.3",
+    "dsh": "0.2.3-alpha.3",
     "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {

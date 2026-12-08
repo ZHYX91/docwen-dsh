@@ -251,7 +251,7 @@ test('holds a session until the original Core process is confirmed stopped', asy
   const taskId = randomUUID()
   const run = () => dispatch(new Request(`http://test/api/docwen-dsh?sessionId=s&action=run&taskId=${taskId}`, {
     method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'process', capabilityId: merge.capability_id }),
+    body: JSON.stringify({ action: 'process', capabilityId: merge.capability_id, sources: [{ kind: 'workspace', path: 'demo.pdf' }] }),
   }))
   try {
     const first = await run()
@@ -322,7 +322,7 @@ test('unloading removes private task staging if its previously uncertain exit is
   const { service, confirmExit } = harness(root, 'awaiting-exit')
   try {
     await assert.rejects(service.submit('s', randomUUID(), new AbortController().signal, async () =>
-      ({ intent: { action: 'process', capabilityId: merge.capability_id } })), /cleanup could not be confirmed/)
+      ({ intent: { action: 'process', capabilityId: merge.capability_id, sources: [{ kind: 'workspace', path: 'demo.pdf' }] } })), /cleanup could not be confirmed/)
     const storage = await service.store.root('s')
     assert.equal((await readdir(storage)).length, 1)
     confirmExit()
@@ -416,7 +416,10 @@ test('archives verified members under their original relative names, with no suc
     for (const member of members) await writeFile(path.join(files, member.path), member.data)
     await service.store.publish('s', staged, {
       id, label: 'Synthetic archive', primary: 'note', created: new Date().toISOString(), warnings: [],
-      files: members.map(({ data, ...member }) => ({ ...member, bytes: data.length, sha256: hash(data) })),
+      files: members.map(({ data, ...member }) => ({ ...member, kind: member.id === 'note' ? 'document' : 'resource',
+        bytes: data.length, sha256: hash(data) })),
+      entries: [{ artifact_id: 'note', role: 'primary', ordinal: 0, preferred: true }],
+      relations: [{ type: 'resource_of', role: 'image', source_artifact_id: 'image', target_artifact_id: 'note' }],
     }, new AbortController().signal)
     const endpoint = 'http://dsh.internal/api/docwen-dsh?sessionId=s&action=archive&resultId=' + id
     const response = await dispatch(new Request(endpoint))
@@ -435,7 +438,7 @@ test('archives verified members under their original relative names, with no suc
     await writeFile(path.join(published.files, members[1].path), Buffer.alloc(image.length))
     const corrupt = await dispatch(new Request(endpoint))
     assert.equal(corrupt.status, 422)
-    assert.match((await corrupt.json()).error, /changed|incomplete/)
+    assert.equal((await corrupt.json()).code, 'operation_failed')
     const controller = new AbortController()
     controller.abort()
     assert.equal((await dispatch(new Request(endpoint, { signal: controller.signal }))).status, 499)

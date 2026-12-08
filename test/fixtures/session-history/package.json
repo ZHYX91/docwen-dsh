@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "main": "./index.mjs",
-  "engines": { "dsh": "0.2.3-alpha.2 || 0.2.3-alpha.3" },
+  "engines": { "dsh": "0.2.3-alpha.3" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

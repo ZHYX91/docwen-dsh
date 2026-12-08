@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
-import { OptionFields } from './client-options.js'
+import { OperationOptions } from './client-options.js'
+import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
@@ -33,6 +34,23 @@ function useText(locale: Locale): Text {
   return useCallback((en, zh) => locale.resolveText({ en, zh }), [locale, active])
 }
 function useBinding(binding: SessionBinding) { return useSyncExternalStore(binding.subscribe, binding.snapshot) }
+function ConnectionNotice({ connection, retry, t }: {
+  connection: ReturnType<SessionBinding['snapshot']>['connection']; retry(): void; t: Text
+}) {
+  if (connection.status === 'failed') return <div data-docwen-connection="failed">
+    <p role="alert">{issueMessage(connection.code, t, 'docwen_unavailable')}</p>
+    <a href={t('https://github.com/ZHYX91/docwen-dsh#readme',
+      'https://github.com/ZHYX91/docwen-dsh/blob/main/README.zh-CN.md#安装并检查连接')} target="_blank" rel="noopener noreferrer">
+      {t('Setup guide', '查看安装说明')}</a>{' '}
+    <button type="button" onClick={retry}>{t('Check again', '重新检查')}</button>
+  </div>
+  return <p role="status" data-docwen-connection={connection.status}>
+    {connection.status === 'ready'
+      ? t('DocWen is connected.', 'DocWen 已连接。')
+      : t('Checking connection to DocWen…', '正在检查 DocWen 连接…')}
+    {connection.status === 'ready' && connection.version ? ' ' + connection.version : ''}
+  </p>
+}
 const previewStyle = { maxHeight: '14rem', overflow: 'auto', whiteSpace: 'pre-wrap' } as const
 function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { binding: SessionBinding; catalog: Catalog; replies: Reply[]; t: Text; scope?: string }) {
   const cap = catalog.capabilities.find(c => c.capability_id === EXPORT && available(c))
@@ -46,18 +64,10 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
     void binding.submit([{ label: replies.map(r => r.label).join(' · '), status: 'queued',
       intent: { action: 'export', messageIds: replies.map(r => r.id), options } }])
   }}>
-    <fieldset disabled={state.running || !!state.active}>
+    <fieldset disabled={state.running || !!state.active || state.connection.status !== 'ready'}>
       <legend>{t('Word export', '导出 Word')}</legend>
-      <OptionFields schema={{ properties: Object.fromEntries(Object.entries(cap.options_schema.properties ?? {})
-        .filter(([key]) => key === 'template_name' || key === 'proofread')) }}
-        options={options} setOptions={setOptions} catalog={catalog} t={t}
+      <OperationOptions schema={cap.options_schema} options={options} setOptions={setOptions} catalog={catalog} t={t}
         drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
-      <details><summary>{t('Document options', '文档选项')}</summary>
-        <OptionFields schema={{ properties: Object.fromEntries(Object.entries(cap.options_schema.properties ?? {})
-          .filter(([key]) => key !== 'template_name' && key !== 'proofread')) }}
-          options={options} setOptions={setOptions} catalog={catalog} t={t}
-          drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
-      </details>
       <button type="submit" disabled={!replies.length}>{replies.length > 1 ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
     </fieldset>
   </form>
@@ -79,7 +89,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
     void binding.refreshCatalog()
     void json<Preview>(api(binding.sessionId, 'preview', { messageId }), { signal: ctrl.signal })
       .then(v => { if (!ctrl.signal.aborted) setLoaded({ sessionId: binding.sessionId, messageId, value: v }) })
-      .catch(e => { if (!ctrl.signal.aborted) setError(String(e)) })
+      .catch(e => { if (!ctrl.signal.aborted) setError(requestIssue(e)) })
     return () => ctrl.abort()
   }, [binding, open, messageId])
   const selected = state.replies.some(r => r.id === messageId)
@@ -101,19 +111,22 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
       </header>
       {open && <>
         <ClientStyles/>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{issueMessage(error, t)}</p>}
         {preview && <>
-          <details><summary>{t('Source Markdown and referenced images','源 Markdown 和引用图片')}</summary>
+          <details><summary>{t('Source Markdown and referenced images','回复正文和图片')}</summary>
             <pre style={previewStyle}>{preview.markdown}</pre>
             {preview.images.length > 0 && <ul>{preview.images.map((image, i) => <li key={i}>{image}</li>)}</ul>}
           </details>
           <label><input type="checkbox" checked={selected} onChange={() => binding.toggle(reply)}/>
             {t('Include in combined export in the DocWen panel', '加入 DocWen 会话面板的合编列表')}</label>
-          {state.catalog && <ExportForm binding={binding} catalog={state.catalog} replies={[reply]} scope={'reply:' + messageId} t={t}/>}
+          {state.catalog && state.connection.status !== 'failed' && <ExportForm binding={binding} catalog={state.catalog}
+            replies={[reply]} scope={'reply:' + messageId} t={t}/>}
         </>}
         {!preview && !error && <p role="status">{t('Loading reply…','正在读取回复…')}</p>}
-        {state.error && <p role="alert">{state.error}</p>}
-        {job && <p role="status">{statusText(job, t)} {job.error} {primary && result && <Download binding={binding} result={result} file={primary}/>}
+        {state.connection.status !== 'ready' && <ConnectionNotice connection={state.connection}
+          retry={() => void binding.refreshCatalog(true)} t={t}/>}
+        {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
+        {job && <p role="status">{statusText(job, t)} {job.error && issueMessage(job.error, t)} {primary && result && <Download binding={binding} result={result} file={primary}/>}
           {job.status === 'running' && <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button>}
         </p>}
       </>}
@@ -134,26 +147,31 @@ const sectionLabels = {
 function DocumentSections({ binding, result, inputActions, t, index, select }: {
   binding: SessionBinding; result: Result; inputActions?: Composer; t: Text; index: number; select(index: number): void
 }) {
-  const [sections, setSections] = useState<DocumentSection[]>([])
-  const [feedback, setFeedback] = useState('')
+  const [sections, setSections] = useState<DocumentSection[]>()
+  const [error, setError] = useState('')
+  const [feedback, setFeedback] = useState<'added' | 'failed'>()
   useEffect(() => {
     const ctrl = new AbortController()
     void json<DocumentSection[]>(api(binding.sessionId, 'sections', { resultId: result.id }), { signal: ctrl.signal })
       .then(v => { if (!ctrl.signal.aborted) setSections(v) })
-      .catch(e => { if (!ctrl.signal.aborted) setFeedback(String(e)) })
+      .catch(e => { if (!ctrl.signal.aborted) setError(requestIssue(e, 'sections_unavailable')) })
     return () => ctrl.abort()
   }, [binding, result.id])
-  const section = sections[index]
+  if (error) return <p role="alert">{issueMessage(error, t, 'sections_unavailable')}</p>
+  if (!sections) return <p role="status">{t('Loading sections…', '正在读取章节…')}</p>
+  const section = sections[index] ?? sections[0]
   return <div>
     {section && <>
-      <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={index} onChange={e => { select(Number(e.target.value)); setFeedback('') }}>
+      <label>{t('Section','章节')} <select aria-label={t('Section','章节')} value={section === sections[index] ? index : 0} onChange={e => { select(Number(e.target.value)); setFeedback(undefined) }}>
         {sections.map((s,i) => <option key={i} value={i}>{'title' in s ? s.title : t(...sectionLabels[s.label])}</option>)}</select></label>
       <pre style={previewStyle}>{section.markdown}</pre>
-      {inputActions && <button type="button" onClick={() => setFeedback(inputActions.insertQuote(section.markdown)
-        ? t('Added to the conversation draft.', '已添加到对话草稿。') : t('The draft could not accept this section.', '无法将该章节添加到草稿。'))}>
+      {inputActions && <button type="button" onClick={() => setFeedback(inputActions.insertQuote(section.markdown) ? 'added' : 'failed')}>
         {t('Add section to draft','将所选章节加入草稿')}</button>}
     </>}
-    {feedback && <p role="status">{feedback}</p>}
+    {!section && <p>{issueMessage('sections_unavailable', t)}</p>}
+    {feedback && <p role="status">{feedback === 'added'
+      ? t('Added to the conversation draft.', '已添加到对话草稿。')
+      : t('The draft could not accept this section. Click the draft, then try again.', '无法将该章节加入草稿。请先点一下草稿输入框，再重试。')}</p>}
   </div>
 }
 function ResultRow({ binding, result, inputActions, t }: {
@@ -185,7 +203,9 @@ function ResultRow({ binding, result, inputActions, t }: {
       </select></label>}
       {image && <ResultPreview key={image.id} result={result} file={image} binding={binding} t={t}/>}
     </div>}
-    {primary && result.warnings.map((w,i) => <p key={i} role="status">{w}</p>)}
+    {primary && result.warnings.length > 0 && <p role="status">{issueMessage(
+      result.warnings.some(warning => warning === 'proofread_skipped' || warning === 'POSTPROCESS_PROOFREAD_SKIPPED')
+        ? 'proofread_skipped' : 'saved_with_warnings', t)}</p>}
   </li>
 }
 function ResultPreview({ result, file, binding, t }: { result: Result; file: ResultFile; binding: SessionBinding; t: Text }) {
@@ -196,11 +216,14 @@ function Panel({ binding, locale, inputActions }: View) {
   const state = useBinding(binding)
   const t = useText(locale)
   const busy = state.running || !!state.active
+  const workbench = useRef<HTMLDivElement>(null)
+  const savedResults = useRef<HTMLHeadingElement>(null)
+  const [selectingSection, setSelectingSection] = useState(false)
+  const isReady = state.connection.status === 'ready'
+  const showWorkbench = !!state.catalog && state.connection.status !== 'failed'
+  const hasDocument = state.results.some(result => result.files.some(file => file.id === result.primary && file.media === 'text/markdown'))
   useEffect(() => {
     const ctrl = new AbortController()
-    // A presentation remount must not discard pages already opened by the reader.
-    // Explicit Refresh and task completion still read the current server results.
-    if (!binding.snapshot().results.length) void binding.refreshResults(ctrl.signal)
     void binding.refreshCatalog()
     void binding.refreshAttachments(ctrl.signal)
     let timer: ReturnType<typeof setTimeout>
@@ -215,31 +238,51 @@ function Panel({ binding, locale, inputActions }: View) {
   const percent = typeof p === 'number' ? p : p?.total ? Math.round(100 * (p.completed ?? 0) / p.total) : undefined
   return <div className="docwen-dsh" data-docwen-panel="">
     <ClientStyles/>
-    {state.error && <p role="alert">{state.error}</p>}
-    <button type="button" onClick={() => {
-      void binding.refreshCatalog(true); void binding.refreshResults(); void binding.refreshAttachments(AbortSignal.timeout(15000))
-    }}>{t('Refresh', '刷新')}</button>
+    <ConnectionNotice connection={state.connection} retry={() => void binding.refreshCatalog(true)} t={t}/>
+    {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
+    <div className="docwen-dsh-actions">
+      {(showWorkbench || hasDocument) && <button type="button" onClick={() => {
+        setSelectingSection(true)
+        if (hasDocument) savedResults.current?.focus()
+        else workbench.current?.focus()
+      }}>{t('Choose a document section', '从文档选段')}</button>}
+      {showWorkbench && <button type="button" onClick={() => {
+        setSelectingSection(false)
+        workbench.current?.focus()
+      }}>{t('Convert or process files', '转换或处理文件')}</button>}
+      <button type="button" onClick={() => savedResults.current?.focus()}>{t('Saved results', '已保存的结果')}</button>
+      {isReady && <button type="button" onClick={() => {
+        void binding.refreshCatalog(true); void binding.refreshResults(); void binding.refreshAttachments(AbortSignal.timeout(15000))
+      }}>{t('Refresh', '刷新')}</button>}
+    </div>
     {state.replies.length > 0 && <fieldset><legend>{t('Selected replies','待合编回复')}</legend>
       <ol>{state.replies.map((r,i) => <li key={r.id}>{r.label}{' '}
         <button type="button" disabled={!i} onClick={() => binding.moveReply(i,-1)}>{t('Up','上移')}</button>{' '}
         <button type="button" disabled={i === state.replies.length - 1} onClick={() => binding.moveReply(i,1)}>{t('Down','下移')}</button>{' '}
         <button type="button" onClick={() => binding.toggle(r)}>{t('Remove','移除')}</button>
       </li>)}</ol>
-      {state.catalog && <ExportForm binding={binding} catalog={state.catalog} replies={state.replies} t={t}/>}
+      {state.catalog && showWorkbench && <ExportForm binding={binding} catalog={state.catalog} replies={state.replies} t={t}/>}
     </fieldset>}
-    {state.catalog && <Workbench binding={binding} catalog={state.catalog} results={state.results} attachments={state.attachments} busy={busy} t={t}/>}
+    {state.catalog && showWorkbench && <div ref={workbench} tabIndex={-1} role="region" aria-label={t('File processing', '文件处理')} data-docwen-workbench="">
+      <Workbench binding={binding} catalog={state.catalog} results={state.results} attachments={state.attachments}
+        busy={busy || !isReady} selectingSection={selectingSection} t={t}/>
+    </div>}
     {busy && (state.active?.phase === 'awaiting_exit'
-      ? <p role="status">{t('Waiting for DocWen to exit…', '正在等待 DocWen 退出…')}</p>
+      ? <p role="status">{t('Waiting for DocWen to stop…', '正在等待 DocWen 停止…')}</p>
       : <p role="status">{t('Processing…','正在处理…')} <progress value={percent} max={100}/>{' '}
         <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button></p>)}
-    {state.jobs.length > 0 && <div><ul>{state.jobs.map((job,i) => <li key={i}>{job.label} · {statusText(job,t)} {job.error}</li>)}</ul>
-      {state.jobs.some(j => j.status === 'failed' || j.status === 'uncertain') && <button type="button" disabled={busy}
+    {state.jobs.length > 0 && <div><ul>{state.jobs.map((job,i) => <li key={i}>{job.label} · {statusText(job,t)} {job.error && issueMessage(job.error, t)}</li>)}</ul>
+      {state.jobs.some(j => j.status === 'failed' || j.status === 'uncertain') && <button type="button" disabled={busy || !isReady}
         onClick={() => void binding.submit(state.jobs,true)}>{state.jobs.some(j => j.status === 'uncertain') ? t('Check and retry unfinished items','核对并重试未完成项')
           : t('Retry failed items','重试失败项')}</button>}</div>}
-    {state.results.length > 0 && <><h4>{t('Saved results','已保存的结果')}</h4><ul>{state.results.map(result =>
+    <h4 ref={savedResults} tabIndex={-1} data-docwen-results="">{t('Saved results','已保存的结果')}</h4>
+    {selectingSection && hasDocument && <p>{t('Open a Markdown result, then choose the section to add to your draft.',
+      '打开一份 Markdown 结果，选择要加入草稿的章节。')}</p>}
+    {state.results.length > 0 ? <ul>{state.results.map(result =>
       <ResultRow key={result.id} binding={binding} result={result} t={t} inputActions={inputActions}/>)}</ul>
-      {state.resultsCursor && <button type="button" onClick={() => void binding.moreResults()}>
-        {t('Load older results','载入更早的结果')}</button>}</>}
+      : <p>{t('Completed files will appear here.', '处理完成的文件会显示在这里。')}</p>}
+    {state.resultsCursor && <button type="button" onClick={() => void binding.moreResults()}>
+      {t('Load older results','载入更早的结果')}</button>}
   </div>
 }
 export function apply(ctx: Client): void {

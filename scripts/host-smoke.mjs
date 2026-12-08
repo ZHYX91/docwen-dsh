@@ -305,7 +305,7 @@ async function cancelPendingUpload(request, uri) {
     const deadline = AbortSignal.timeout(15000)
     for (;;) {
       deadline.throwIfAborted()
-      const active = await (await checked(await request(uri('active'), { signal: deadline }))).json()
+      const { active } = await (await checked(await request(uri('status'), { signal: deadline }))).json()
       if (predicate(active)) return
       await delay(30, undefined, { signal: deadline })
     }

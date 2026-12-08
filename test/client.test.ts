@@ -34,7 +34,7 @@ test('a multi-file job observes the server file-count limit but permits independ
   assert.deepEqual(jobsFor(merged, sources, {}), [])
   assert.equal(jobsFor(capability('split.pdf.every_page', [pdf]), sources, {}).length, 65)
 })
-test('Markdown plus individually picked images is a single job with explicit roles, including mixed uploads', async () => {
+test('Markdown plus individually picked images is a single job with linked roles, including mixed uploads', async () => {
   const cap = capability('convert.markdown_source.to_docx',[
     { ...pdf, media_types:['text/markdown'] }, {role:'linked_resource',min_items:0,media_types:['image/png']},
   ])
@@ -45,7 +45,7 @@ test('Markdown plus individually picked images is a single job with explicit rol
   const encoded = wireIntent(job.intent)
   assert.ok(encoded.multipart && encoded.body instanceof FormData)
   assert.deepEqual(JSON.parse(String(encoded.body.get('intent'))).sources,[
-    {kind:'upload',field:'file0',role:'linked_resource'}, {kind:'workspace',path:'original.md',role:'source'},
+    {kind:'upload',field:'file0',role:'linked_resource'}, {kind:'workspace',path:'original.md'},
     {kind:'workspace',path:'assets/remote.png',role:'linked_resource'},
   ])
   assert.equal(await (encoded.body.get('file0') as File).text(), 'PNG')
@@ -229,7 +229,11 @@ test('attachment refreshes retain the latest list and ignore superseded errors',
 test('a superseded active-task failure cannot mask a later successful status', async t => {
   const old = delayed<Response>()
   let requests = 0
-  t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? old.promise : Response.json({ id: 'current' }))
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    if (new URL(address, 'http://test').searchParams.get('action') === 'list')
+      return Response.json({ results: [] })
+    return ++requests === 1 ? old.promise : Response.json({ active: { id: 'current' }, resultRevision: 'initial' })
+  })
   const binding = new SessionBinding('session')
   const signal = new AbortController().signal
   const first = binding.refreshActive(signal)
@@ -237,6 +241,123 @@ test('a superseded active-task failure cannot mask a later successful status', a
   old.resolve(Response.json({ error: 'Expired status request' }, { status: 500 }))
   await first
   assert.equal(binding.snapshot().active?.id, 'current')
+  assert.equal(binding.snapshot().error, undefined)
+})
+
+test('a task that finishes between idle polls updates saved results by revision', async t => {
+  let revision = 'before', lists = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const action = new URL(address, 'http://test').searchParams.get('action')
+    if (action === 'status') return Response.json({ active: null, resultRevision: revision })
+    assert.equal(action, 'list')
+    lists++
+    return Response.json({ results: [result(revision)] })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  revision = 'after'
+  await binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  assert.equal(binding.snapshot().active, null)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['after'])
+  assert.equal(lists, 2)
+})
+
+test('saved results keep a continuous history after new items and an external deletion', async t => {
+  const row = (time: number) => [time, result('item-' + time)] as const
+  let rows = [row(8), row(7), row(6), row(5), row(4), row(3), row(2), row(1)]
+  let resultRevision = 'before'
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'status') return Response.json({ active: null, resultRevision })
+    assert.equal(query.get('action'), 'list')
+    const before = query.get('before')
+    const start = before ? rows.findIndex(([time, row]) => before === String(time) + ':' + row.id) + 1 : 0
+    if (before) assert.ok(start > 0, 'use a real cursor from the current page')
+    const last = rows[start + 1]
+    const next = last && rows[start + 2] ? String(last[0]) + ':' + last[1].id : undefined
+    return Response.json({ results: rows.slice(start, start + 2).map(([, row]) => row), next })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  await binding.moreResults()
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['item-8', 'item-7', 'item-6', 'item-5'])
+  rows = [row(11), row(10), row(9), ...rows.filter(([time]) => time !== 5)]
+  resultRevision = 'after'
+  await binding.refreshActive(signal)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), [
+    'item-11', 'item-10', 'item-9', 'item-8', 'item-7', 'item-6', 'item-4', 'item-3',
+  ])
+  await binding.moreResults()
+  assert.deepEqual(binding.snapshot().results.slice(-3).map(row => row.id), ['item-3', 'item-2', 'item-1'])
+})
+
+test('result polling does not interrupt a page requested by the user', async t => {
+  const older = delayed<Response>()
+  let resultRevision = 'before', headFetches = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'status') return Response.json({ active: null, resultRevision })
+    if (query.has('before')) return older.promise
+    headFetches++
+    return Response.json({ results: [result('recent')], next: '2:recent' })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  const more = binding.moreResults()
+  resultRevision = 'after'
+  await binding.refreshActive(signal)
+  assert.equal(headFetches, 1)
+  older.resolve(Response.json({ results: [result('old')], next: '1:old' }))
+  await more
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['recent', 'old'])
+  await binding.refreshActive(signal)
+  assert.equal(headFetches, 2)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['recent', 'old'])
+})
+
+test('a failed saved-results fetch does not acknowledge the revision', async t => {
+  let lists = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    if (new URL(address, 'http://test').searchParams.get('action') === 'status')
+      return Response.json({ active: null, resultRevision: 'same' })
+    if (++lists === 1) return Response.json({ error: 'Private system details', code: 'untrusted_code' }, { status: 500 })
+    return Response.json({ results: [result('saved')] })
+  })
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  await binding.refreshActive(signal)
+  assert.equal(binding.snapshot().error, 'operation_failed')
+  await binding.refreshActive(signal)
+  await binding.refreshActive(signal)
+  assert.deepEqual(binding.snapshot().results.map(row => row.id), ['saved'])
+  assert.equal(binding.snapshot().error, undefined)
+  assert.equal(lists, 2)
+})
+
+test('connection checks expose the version and classify retry failures without raw errors', async t => {
+  const first = delayed<Response>()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    assert.equal(new URL(address, 'http://test').searchParams.get('action'), 'catalog')
+    if (++requests === 1) return first.promise
+    return Response.json({ code: 'docwen_not_found', error: 'Private executable path' }, { status: 404 })
+  })
+  const binding = new SessionBinding('owner')
+  assert.deepEqual(binding.snapshot().connection, { status: 'idle' })
+  const checking = binding.refreshCatalog()
+  const remount = binding.refreshCatalog()
+  assert.deepEqual(binding.snapshot().connection, { status: 'checking' })
+  first.resolve(Response.json({ version: '0.24.2', capabilities: [], templates: [], numberingSchemes: [], optimizations: [] }))
+  await Promise.all([checking, remount])
+  assert.deepEqual(binding.snapshot().connection, { status: 'ready', version: '0.24.2' })
+  assert.equal(requests, 1)
+  await binding.refreshCatalog(true)
+  assert.deepEqual(binding.snapshot().connection, { status: 'failed', code: 'docwen_not_found' })
+  assert.equal(binding.snapshot().catalog, undefined)
   assert.equal(binding.snapshot().error, undefined)
 })
 

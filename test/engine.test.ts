@@ -118,7 +118,7 @@ test('does not dispatch a capability that became unavailable after earlier disco
   await assert.rejects(runMachine(peer(({ id, method }, send) => {
     ids.push(method)
     send({ id, result: { capabilities: [{ capability_id: 'validate.docx', availability: 'unavailable' }] } })
-  }), 'validate.docx', [], 'staging', {}, signal), /cannot run validate.docx/)
+  }), 'validate.docx', [], 'staging', {}, signal), { code: 'unsupported_operation' })
   assert.deepEqual(ids, ['capability/list'])
 })
 
@@ -161,8 +161,8 @@ test('preserves every ordered resource entry, physical-page relation and nested 
     const legacy = { id: saved.id, label: saved.label, warnings: [], created: saved.created, primary: 'z',
       files: [{ id: 'z', path: 'z.md', media: 'text/markdown', sha256: artifacts[0].sha256, bytes: 4 }] }
     await writeFile(metadata, JSON.stringify(legacy))
-    assert.deepEqual(await readResult(metadata), legacy)
-    await writeFile(metadata, JSON.stringify({ ...legacy, files: [{ ...legacy.files[0], path: '../outside' }] }))
+    await assert.rejects(readResult(metadata), /array/)
+    await writeFile(metadata, JSON.stringify({ ...saved, files: [{ ...legacy.files[0], path: '../outside' }] }))
     await assert.rejects(readResult(metadata), /nonportable/)
   } finally { await rm(tmp, { recursive: true, force: true }) }
 })

@@ -53,6 +53,8 @@ import {
   type ManagedProcess,
 } from './machine.js'
 import { fileMedia } from './media.js'
+import { DocWenIssue } from './issues.js'
+import { parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
@@ -73,14 +75,16 @@ export interface TaskPorts {
 }
 type Scope = NonNullable<Awaited<ReturnType<WorkspaceFiles['scopeOf']>>>
 type Upload = File | StagedUpload
-export type OpenInput = { intent: Json; uploads?: Map<string, Upload> }
+export type OpenInput = { intent: unknown; uploads?: Map<string, Upload> }
 interface Operation {
   id: string
   progress: number
   control: AbortController
   done: Promise<Result>
 }
-export class Busy extends Error {}
+export class Busy extends DocWenIssue {
+  constructor(message?: string) { super('task_busy', message) }
+}
 
 function attachmentName(item: Admitted): string {
   const ref = item.attachment
@@ -107,23 +111,33 @@ export class DocumentTasks {
     signal.throwIfAborted()
     if (!sessionKey.test(id)) throw new Error('Invalid session identity.')
     const scope = await this.ports.workspaceFiles.scopeOf(id, signal)
-    if (!scope || scope.sessionId !== id) throw new Error('This conversation is unavailable.')
+    if (!scope || scope.sessionId !== id) throw new DocWenIssue('session_unavailable')
     return scope
   }
   private async events(id: string) {
     const session = await this.ports.sessionQuery.readSession(id)
-    if (!session) throw new Error('This conversation is unavailable.')
+    if (!session) throw new DocWenIssue('session_unavailable')
     return session.events
   }
   private async child(cwd: string, signal: AbortSignal) {
-    const bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
-    signal.throwIfAborted()
-    return this.ports.subprocess.spawn({
-      argv: [bin, 'serve', '--stdio'],
-      cwd,
-      graceMs: 3000,
-      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+    const bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal).catch(error => {
+      signal.throwIfAborted()
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') throw new DocWenIssue('file_access_denied')
+      throw new DocWenIssue('docwen_not_found')
     })
+    signal.throwIfAborted()
+    try {
+      return this.ports.subprocess.spawn({
+        argv: [bin, 'serve', '--stdio'],
+        cwd,
+        graceMs: 3000,
+        stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      })
+    } catch {
+      signal.throwIfAborted()
+      throw new DocWenIssue('docwen_unavailable')
+    }
   }
   async catalog(id: string, caller: AbortSignal) {
     const control = new AbortController()
@@ -154,8 +168,13 @@ export class DocumentTasks {
       return withLayoutMerge(value)
     } catch (error) {
       // A catalog probe has no private task staging to remove.
-      if (error instanceof UnconfirmedExit) this.awaitingExit.add({ session: id, id: randomUUID(), error })
-      throw error
+      if (error instanceof UnconfirmedExit) {
+        this.awaitingExit.add({ session: id, id: randomUUID(), error })
+        throw error
+      }
+      signal.throwIfAborted()
+      if (error instanceof DocWenIssue) throw error
+      throw new DocWenIssue('docwen_unavailable')
     }
   }
   private remember(id: string, value: MachineCatalog) {
@@ -214,6 +233,7 @@ export class DocumentTasks {
     return true
   }
   closeSession(id: string) {
+    this.store.forgetRevision(id)
     this.catalogs.delete(id)
     const reason = new Error('The conversation was closed.')
     this.running.get(id)?.control.abort(reason)
@@ -233,12 +253,11 @@ export class DocumentTasks {
     const byId = new Map(result.files.map((file) => [file.id, file]))
     const primary = byId.get(result.primary)
     if (!primary) return []
-    const entries = result.entries?.map((entry) => byId.get(entry.artifact_id))
+    const entries = result.entries.map((entry) => byId.get(entry.artifact_id))
     // A PDF split contains independent documents; a preferred entry is not
-    // the entire result. Keep resource groups and legacy indexes on their
-    // existing delivery path, with the full group available in the panel ZIP.
+    // the entire result. Bundles with linked resources remain available in the panel ZIP.
     const selected =
-      entries && entries.length > 1 && entries.length === result.files.length &&
+      entries.length > 1 && entries.length === result.files.length &&
       entries.every((file) => file?.kind === 'document' && file.media === PDF)
         ? entries
         : [primary]
@@ -254,7 +273,7 @@ export class DocumentTasks {
     signal.throwIfAborted()
     return delivered
   }
-  run(id: string, intent: Json, signal: AbortSignal, admitted?: readonly Admitted[]) {
+  run(id: string, intent: unknown, signal: AbortSignal, admitted?: readonly Admitted[]) {
     return this.submit(id, randomUUID(), signal, async () => ({ intent }), admitted)
   }
   async submit(
@@ -287,7 +306,8 @@ export class DocumentTasks {
       try {
         const { intent, uploads } = await open(signal, () => uploadRoot ??= this.store.staging(id))
         signal.throwIfAborted()
-        return await this.execute(id, taskId, scope, intent, uploads ?? new Map(), admitted, signal, (n) => {
+        const request = parseTaskRequest(intent, uploads !== undefined)
+        return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, (n) => {
           const task = this.running.get(id)
           if (task) task.progress = Math.max(task.progress, Math.min(99, n))
         })
@@ -340,7 +360,7 @@ export class DocumentTasks {
       bytes = result.bytes
     } else if (desc.kind === 'attachment') {
       const selected = admitted.find((item) => item.attachment.attachmentId === text(desc.attachmentId))
-      if (!selected) throw new Error('The selected attachment does not belong to this conversation.')
+      if (!selected) throw new DocWenIssue('file_not_found', 'The selected attachment is no longer available in this conversation.')
       const ref = selected.attachment
       name = attachmentName(selected)
       media = selected.type === 'image' ? text(ref.mediaType) : mediaFor(name)
@@ -350,7 +370,7 @@ export class DocumentTasks {
         ref.bytes < 0 ||
         ref.bytes > limit
       )
-        throw new Error('The attachment exceeds the file size limit.')
+        throw new DocWenIssue('input_too_large')
       if (selected.type === 'image') bytes = (await this.ports.attachments.readImage(ref, signal)).data
       else {
         const chunks: Uint8Array[] = []
@@ -365,7 +385,7 @@ export class DocumentTasks {
       }
       if (bytes.length !== ref.bytes) throw new Error('The session attachment is incomplete.')
     } else throw new Error('Unknown input source.')
-    if (bytes.length > limit) throw new Error('The file exceeds the size limit.')
+    if (bytes.length > limit) throw new DocWenIssue('input_too_large')
     return {
       name: desc.logicalPath === undefined ? name : portablePath(desc.logicalPath),
       bytes,
@@ -515,7 +535,7 @@ export class DocumentTasks {
     id: string,
     taskId: string,
     scope: Scope,
-    intent: Json,
+    intent: TaskRequest,
     uploads: Map<string, Upload>,
     admitted: readonly Admitted[],
     signal: AbortSignal,
@@ -524,7 +544,7 @@ export class DocumentTasks {
     const action = intent.action
     if (action !== 'export' && action !== 'process') throw new Error('Choose an export or file operation.')
     const capId = action === 'export' ? EXPORT : text(intent.capabilityId)
-    const options = { ...object(intent.options ?? {}) }
+    const options = { ...intent.options }
     const work = await this.store.staging(id)
     let clean = true
     try {
@@ -540,19 +560,17 @@ export class DocumentTasks {
         capId === MIXED
           ? undefined
           : catalog.capabilities.find((c) => c.capability_id === capId && available(c))
-      if (!cap && capId !== MIXED) throw new Error(`The installed DocWen cannot run ${capId}.`)
+      if (!cap && capId !== MIXED) throw new DocWenIssue('unsupported_operation')
       let sources: Source[], label: string
       if (Object.hasOwn(options, 'markdown_resource_bindings'))
-        throw new Error('Markdown image bindings are derived from the selected resources.')
+        throw new DocWenIssue('invalid_request', 'Choose the images linked in the Markdown document.')
       if (action === 'export') {
         const exportData = await this.replySources(id, scope, intent.messageIds, signal)
         sources = exportData.sources
         if (exportData.bindings) options.markdown_resource_bindings = exportData.bindings
-        label = (intent.messageIds as string[]).length === 1 ? 'Conversation reply' : 'Conversation replies'
+        label = (intent.messageIds).length === 1 ? 'Conversation reply' : 'Conversation replies'
       } else {
-        const raw = objects(intent.sources)
-        if (!raw.length || raw.length > MAX_FILES_PER_TASK)
-          throw new Error(`Choose between 1 and ${MAX_FILES_PER_TASK} input files.`)
+        const raw = intent.sources
         const refs = raw.some((s) => s.kind === 'attachment')
           ? [...admitted, ...visibleAttachments(await this.events(id))]
           : []

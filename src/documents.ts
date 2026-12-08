@@ -340,7 +340,7 @@ export async function readResultFile(root: string, file: ResultFile, signal: Abo
   return bytes
 }
 
-export async function readResult(file: string): Promise<Result> {
+export async function readResult(file: string): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
   if (!(await lstat(file)).isFile()) throw new Error('Invalid DocWen result index.')
   const data = await readLimited(file, MAX_METADATA, AbortSignal.timeout(15_000))
   const row = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
@@ -354,7 +354,7 @@ export async function readResult(file: string): Promise<Result> {
   verifyFiles(files)
   const primary = identifier(row.primary)
   if (!files.some(f => f.id === primary)) throw new Error('Missing primary result file.')
-  const savedGraph = row.entries === undefined && row.relations === undefined ? undefined : graph(files, row.entries, row.relations)
-  if (savedGraph && primary !== savedGraph.primary) throw new Error('Inconsistent primary result file.')
-  return { id, label, created, warnings, files, primary, ...savedGraph }
+  const savedGraph = graph(files, row.entries, row.relations)
+  if (primary !== savedGraph.primary) throw new Error('Inconsistent primary result file.')
+  return { id, label, created, warnings, files, ...savedGraph }
 }

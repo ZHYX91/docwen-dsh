@@ -1,4 +1,4 @@
-import { useId, type ChangeEvent } from 'react'
+import { useId, useState, type ChangeEvent } from 'react'
 import type { Catalog, OptionDrafts, Options, Schema, Text } from './client-model.js'
 
 const labels: Record<string, [string, string]> = {
@@ -9,7 +9,7 @@ const labels: Record<string, [string, string]> = {
   remove_numbering: ['Remove heading numbering', '清理标题编号'], pages: ['Page numbers', '页码'],
   recognize_text: ['Recognize text (OCR)', '识别文字（OCR）'], recognize_tables: ['Recognize tables', '识别表格'],
   preserve_resources: ['Keep images and resources', '保留图片和资源'], locale: ['Document language', '文档语言'],
-  ocr_language: ['OCR language', 'OCR 语言'], render_dpi: ['Render resolution (DPI)', '渲染分辨率（DPI）'],
+  ocr_language: ['OCR language', 'OCR 语言'], render_dpi: ['Render resolution (DPI)', '页面清晰度（DPI）'],
   merge_mode: ['Merge mode', '合并方式'], offset_range: ['Offset range', '偏移范围'], heading_merge_mode: ['Heading merge', '标题合并方式'],
   image_mode: ['Image output', '图片输出方式'], image_link_style: ['Image links', '图片链接格式'], markdown_extensions: ['Markdown extensions', 'Markdown 扩展'],
   table_merge_strategy: ['Table merge strategy', '表格合并策略'], skip_code_blocks: ['Skip code blocks', '跳过代码块'],
@@ -54,7 +54,26 @@ interface Props {
   schema: Schema; options: Options; setOptions(next: Options): void; catalog: Catalog; t: Text
   drafts: OptionDrafts; setDrafts(next: OptionDrafts): void
 }
-export function OptionFields({ schema, options, setOptions, catalog, t, drafts, setDrafts }: Props) {
+export function OperationOptions(props: Props) {
+  const { schema, drafts, t } = props
+  const fields = Object.entries(schema.properties ?? {}).filter(([key]) => key !== 'markdown_resource_bindings')
+  const required = (key: string) => schema.required?.includes(key) === true
+  const basic = fields.filter(([key]) => required(key))
+  const optional = fields.filter(([key]) => !required(key))
+  const [expanded, setExpanded] = useState(() => optional.some(([key]) => Object.hasOwn(drafts, key)))
+  return <>
+    {basic.length > 0 && <OptionFields {...props} schema={{ ...schema, properties: Object.fromEntries(basic) }}/>}
+    {optional.length > 0 && <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}
+      onInvalidCapture={e => {
+        e.currentTarget.open = true
+        setExpanded(true)
+      }}>
+      <summary>{t('More options', '更多选项')}</summary>
+      <OptionFields {...props} schema={{ ...schema, properties: Object.fromEntries(optional) }}/>
+    </details>}
+  </>
+}
+function OptionFields({ schema, options, setOptions, catalog, t, drafts, setDrafts }: Props) {
   const fields = Object.entries(schema.properties ?? {}).filter(([key]) => key !== 'markdown_resource_bindings')
   return <>{fields.map(([key, spec]) => <Field key={key} name={key} spec={spec} required={schema.required?.includes(key)}
     value={options[key]} setValue={value => setOptions(update(options, key, value))}
@@ -98,7 +117,7 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
     const integers = spec.items?.type === 'integer'
     const raw = typeof draft === 'string' ? draft : value === undefined ? ''
       : integers && Array.isArray(value) ? value.join(', ') : JSON.stringify(value)
-    const message = integers ? t('Enter unique whole page numbers.', '请输入不重复的整数页码。')
+    const message = integers ? t('Enter whole page numbers with no repeats, for example 1, 3, 4.', '请输入不同的整数页码，例如 1，3，4。')
       : t('Enter a JSON array.', '请输入有效的 JSON 数组。')
     function parse(text: string): { value?: unknown[]; error: string } {
       const trimmed = text.trim()

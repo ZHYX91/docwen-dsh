@@ -1,3 +1,4 @@
+import { DocWenIssue } from './issues.js'
 import type { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -105,6 +106,7 @@ function write(stream: Writable, message: Json): void {
 }
 
 interface Session {
+  version?: string
   call(method: string, params: Json): Promise<Json>
   next(): Promise<Json>
   accepted(id: string): void
@@ -162,15 +164,17 @@ async function withMachine<T>(
     }
     const hello = await call('initialize', {
       protocol: { name: 'docwen.machine', major: 2, minor: 0 },
-      client: { name: 'DocWen DSH', version: '0.1.0' },
+      client: { name: 'DocWen DSH', version: '0.2.0' },
       features: { progress: true, cancellation: true },
     })
     const protocol = object(hello.protocol)
     if (protocol.name !== 'docwen.machine' || protocol.major !== 2 || protocol.minor !== 0 ||
         object(hello.server).name !== 'DocWen' || hello.artifact_bundle_schema !== 'docwen.artifact_bundle.v3') {
-      throw new Error('DocWen Machine v2 and Artifact Bundle v3 are required.')
+      throw new DocWenIssue('docwen_incompatible', 'DocWen Machine v2 and Artifact Bundle v3 are required.')
     }
-    const result = await work({ call, next, accepted: id => { task = id } })
+    const version = object(hello.server).version
+    const result = await work({ call, next, accepted: id => { task = id },
+      version: typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]{1,24})?$/u.test(version) ? version : undefined })
     signal.throwIfAborted()
     failed = false
     return result
@@ -200,6 +204,7 @@ function objectOrEmpty(value: unknown): Json {
 }
 
 export interface MachineCatalog {
+  version?: string
   capabilities: Json[]
   templates: Json[]
   numberingSchemes: Json[]
@@ -212,6 +217,7 @@ async function resources(session: Session, kind: string): Promise<Json[]> {
 
 export async function discoverMachine(child: ManagedProcess, signal: AbortSignal): Promise<MachineCatalog> {
   return withMachine(child, signal, async session => ({
+    ...(session.version ? { version: session.version } : {}),
     capabilities: objects((await session.call('capability/list', {})).capabilities),
     templates: await resources(session, 'templates'),
     numberingSchemes: await resources(session, 'numbering-schemes'),
@@ -227,7 +233,7 @@ export async function runMachine(
     const discovery = await session.call('capability/list', {})
     const capability = objects(discovery.capabilities).find(item => item.capability_id === capabilityId)
     if (capability?.availability !== 'available' && capability?.availability !== 'limited') {
-      throw new Error(`DocWen cannot run ${capabilityId} in this installation.`)
+      throw new DocWenIssue('unsupported_operation', 'DocWen cannot run this operation in this installation.')
     }
     const properties = object(object(capability.options_schema).properties)
     const options = { ...requested }
@@ -237,7 +243,7 @@ export async function runMachine(
       if (template) options.template_name = text(template.id)
     }
     for (const key of Object.keys(options)) {
-      if (!Object.hasOwn(properties, key)) throw new Error(`The installed DocWen does not support ${key} for this operation.`)
+      if (!Object.hasOwn(properties, key)) throw new DocWenIssue('unsupported_operation', 'The installed DocWen does not support one of the selected options.')
     }
     const plan = await session.call('task/plan', {
       capability_id: capabilityId, inputs, options,
@@ -265,7 +271,7 @@ export async function runMachine(
         }
         continue
       }
-      if (message.method === 'task/cancelled') throw new Error('DocWen cancelled the task.')
+      if (message.method === 'task/cancelled') throw new DocWenIssue('request_cancelled')
       if (message.method === 'task/failed') throw new Error(text(object(params.error).message))
       if (message.method !== 'task/completed') throw new Error('Unexpected DocWen task notification.')
       return { taskId, bundle: object(params.bundle), diagnostics: objects(params.diagnostics) }

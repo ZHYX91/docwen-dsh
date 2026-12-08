@@ -1,3 +1,4 @@
+import { DocWenIssue, documentIssue, issueStatus } from './issues.js'
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,7 +7,7 @@ import { IMAGE_MEDIA, readResultFile, sections } from './documents.js'
 import { registerEntries, type EntryHost } from './entries.js'
 import { MARKDOWN, object, text, UnconfirmedExit } from './machine.js'
 import { ResultStore, sessionKey } from './result-store.js'
-import { Busy, DocumentTasks, type OpenInput, type TaskPorts } from './tasks.js'
+import { DocumentTasks, type OpenInput, type TaskPorts } from './tasks.js'
 import { MAX_JSON, receiveUploads, TooLarge } from './uploads.js'
 
 const route = '/api/docwen-dsh'
@@ -195,7 +196,10 @@ export function routeHandler(tasks: DocumentTasks) {
         })
       }
       await tasks.scope(id, signal)
-      if (action === 'active') return json(await tasks.active(id))
+      if (action === 'status') {
+        const active = await tasks.active(id)
+        return json({ active, resultRevision: await tasks.store.resultRevision(id) })
+      }
       if (action === 'result') return json((await tasks.store.get(id, text(query.get('resultId')))).result)
       if (!['file', 'archive', 'sections'].includes(action ?? ''))
         return json({ error: 'Unknown result operation.' }, 400)
@@ -215,29 +219,11 @@ export function routeHandler(tasks: DocumentTasks) {
           : json({ error: 'Choose a Markdown artifact.' }, 415)
       return binary(new Uint8Array(bytes), file.media, file.path, query.get('inline') === '1' && bitmap(bytes, file.media))
     } catch (error) {
-      if (error instanceof UnconfirmedExit)
-        return json({ error: error.message, code: 'process_exit_unconfirmed' }, 409)
-      if (request.signal.aborted) return json({ error: 'The document request was cancelled.' }, 499)
-      if (error instanceof Busy) return json({ error: error.message }, 409)
-      if (error instanceof TooLarge) return json({ error: error.message }, 413)
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT')
-        return json({ error: 'The selected file, result or DocWen executable was not found.' }, 404)
-      if (code === 'EACCES' || code === 'EPERM')
-        return json({ error: 'The host denied access to a selected file or document service.' }, 403)
-      if (code && typeof code === 'string')
-        return json({ error: 'The host could not complete the document operation.' }, 422)
-      return json(
-        {
-          error:
-            error instanceof SyntaxError
-              ? 'Invalid document request.'
-              : error instanceof Error
-                ? error.message
-                : 'The document operation failed.',
-        },
-        422,
-      )
+      const issue = error instanceof UnconfirmedExit ? new DocWenIssue('process_exit_unconfirmed')
+        : request.signal.aborted ? new DocWenIssue('request_cancelled')
+        : error instanceof TooLarge ? new DocWenIssue('input_too_large')
+        : documentIssue(error)
+      return json({ error: issue.message, code: issue.code }, issueStatus[issue.code])
     }
   }
 }

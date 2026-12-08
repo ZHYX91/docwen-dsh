@@ -38,6 +38,8 @@ export async function checkOptionRefresh(host, page, { openPanel, capture, runFr
   await workbench.getByRole('button', { name: 'Add', exact: true }).click()
   const capId = 'convert.markdown_source.to_docx'
   await workbench.getByRole('combobox', { name: /^Operation/ }).selectOption(capId)
+  const more = workbench.locator('summary').filter({ hasText: /^More options$/ }).first()
+  if (!(await more.evaluate(button => button.parentElement.open))) await more.click()
   const template = workbench.getByLabel('Template', { exact: true })
   await template.selectOption(selected.id)
   const run = workbench.getByRole('button', { name: 'Run', exact: true })

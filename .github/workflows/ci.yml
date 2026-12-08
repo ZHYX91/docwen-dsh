@@ -19,38 +19,70 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Verify (DSH ${{ matrix.dsh }} / ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        dsh: ${{ fromJSON(inputs.core_version && '["0.2.3-alpha.3"]' || '["0.2.3-alpha.2", "0.2.3-alpha.3"]') }}
+  package:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26.13.1
           cache: npm
-      - name: Install locked dependencies and build package
-        run: npm ci
+      - run: npm ci
+      - run: npm audit --include=dev --audit-level=moderate
+      - name: Pack the single candidate shared by both host jobs
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'docwen-dsh-package'
+          $null = New-Item -ItemType Directory -Path $out
+          $record = npm pack --ignore-scripts --json --pack-destination $out | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = (Get-FileHash -LiteralPath (Join-Path $out $record.filename) -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $($record.filename)" | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS') -Encoding ascii
+          Write-Output "$sha  $($record.filename)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docwen-dsh-package
+          path: ${{ runner.temp }}/docwen-dsh-package
+          if-no-files-found: error
+  verify:
+    name: Verify (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+          cache: npm
+      - run: npm ci --ignore-scripts
       - name: Type check
         run: npm run check
       - name: Unit and protocol tests
         run: npm test
-      - name: Pack and identify the exact plugin used by host checks
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: docwen-dsh-package
+          path: ${{ runner.temp }}/docwen-dsh-package
+      - name: Read back the candidate bytes before installing
         shell: pwsh
         run: |
-          $package = npm pack --ignore-scripts --json --pack-destination "$env:RUNNER_TEMP" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tarball = Join-Path $env:RUNNER_TEMP $package.filename
-          Get-FileHash -LiteralPath $tarball -Algorithm SHA256 | Format-List
-          "DOCWEN_DSH_TEST_PACKAGE=$tarball" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $root = Join-Path $env:RUNNER_TEMP 'docwen-dsh-package'
+          $packages = @(Get-ChildItem -LiteralPath $root -File -Filter '*.tgz')
+          if ($packages.Count -ne 1) { throw 'Expected one DocWen DSH package.' }
+          $sha = (Get-FileHash -LiteralPath $packages[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath (Join-Path $root 'SHA256SUMS') -Raw).Trim() -cne "$sha  $($packages[0].Name)") {
+            throw 'The candidate package does not match its digest.'
+          }
+          Write-Output "$sha  $($packages[0].Name)"
+          "DOCWEN_DSH_TEST_PACKAGE=$($packages[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify and unpack the immutable DocWen release
         shell: pwsh
         env:
-          DOCWEN_TEST_VERSION: ${{ inputs.core_version || (matrix.dsh == '0.2.3-alpha.2' && '0.23.2' || '0.24.2') }}
+          DOCWEN_TEST_VERSION: ${{ inputs.core_version || '0.24.2' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:DOCWEN_TEST_VERSION
@@ -100,7 +132,7 @@ jobs:
       - name: Install the released DSH host
         shell: pwsh
         env:
-          DSH_TEST_VERSION: ${{ matrix.dsh }}
+          DSH_TEST_VERSION: 0.2.3-alpha.3
         run: |
           npm install --prefix "$env:RUNNER_TEMP/docwen-test-host" --no-audit --no-fund "@deepseek-ai/dsh@$env:DSH_TEST_VERSION" pnpm@11.28.5
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -126,7 +158,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dsh-browser-${{ matrix.dsh }}-${{ matrix.os }}-${{ github.sha }}
+          name: dsh-browser-${{ matrix.os }}-${{ github.sha }}
           path: ${{ runner.temp }}/docwen-browser-evidence
           if-no-files-found: warn
           retention-days: 7

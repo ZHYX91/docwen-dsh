@@ -1,3 +1,5 @@
+import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignment.js'
+import type { InputRole } from './task-request.js'
 import type { Result, ResultFile } from './documents.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
 
@@ -20,11 +22,11 @@ export interface Schema {
   'x-docwen-resource-kind'?: string
   'x-docwen-resource-target'?: string
 }
-interface Slot { role: string; min_items: number; max_items?: number; media_types: string[] }
+
 export interface Capability {
   capability_id: string
   availability: string
-  input_shape: { slots: Slot[] }
+  input_shape: { slots: InputSlot[] }
   output_media_types: string[]
   options_schema: Schema
   operation: string
@@ -40,14 +42,14 @@ export function workbenchOptions(capability?: Capability): Options {
   return options
 }
 export interface Resource { id: string; name: string; target?: string; is_default?: boolean }
-export interface Catalog { capabilities: Capability[]; templates: Resource[]; numberingSchemes: Resource[]; optimizations: Resource[] }
+export interface Catalog { version?: string; capabilities: Capability[]; templates: Resource[]; numberingSchemes: Resource[]; optimizations: Resource[] }
 export interface Attachment { id: string; name: string; mediaType: string }
 export type Source =
   | { kind: 'upload'; file: File }
   | { kind: 'workspace'; path: string }
   | { kind: 'attachment'; attachmentId: string }
   | { kind: 'result'; resultId: string; artifactId: string }
-export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: 'source' | 'linked_resource' }
+export interface Item { key: string; label: string; media: string; bytes?: number; source: Source; role?: InputRole }
 export interface Reply { id: string; label: string }
 export type Intent =
   | { action: 'export'; messageIds: string[]; options: Options }
@@ -69,37 +71,36 @@ export function shifted<T>(values: T[], index: number, delta: number): T[] {
   ;[copy[index], copy[to]] = [copy[to], copy[index]]
   return copy
 }
-export function sourceSlot(cap: Capability): Slot | undefined {
-  if (cap.input_shape.slots.some(s => s.role !== 'source' && s.min_items > 0)) return undefined
+export function sourceSlot(cap: Capability): InputSlot | undefined {
   return cap.input_shape.slots.find(s => s.role === 'source')
 }
 export function available(cap: Capability): boolean {
   return cap.availability === 'available' || cap.availability === 'limited'
 }
-function withResources(cap: Capability, items: Item[]): Item[] | undefined {
-  const primary = sourceSlot(cap)
-  const linked = cap.input_shape.slots.find(s => s.role === 'linked_resource')
-  if (!primary || !linked || primary.max_items !== 1) return
-  const mains = items.filter(item => primary.media_types.includes(item.media))
-  const images = items.filter(item => !primary.media_types.includes(item.media))
-  if (mains.length !== 1 || !images.length || !images.every(item => linked.media_types.includes(item.media))
-    || images.length < linked.min_items || (linked.max_items !== undefined && images.length > linked.max_items)) return
-  return items.map(item => ({ ...item, role: primary.media_types.includes(item.media) ? 'source' : 'linked_resource' }))
-}
 export function compatible(cap: Capability, items: Item[]): boolean {
   if (cap.capability_id === LAYOUT_MERGE && !items.some(i => i.media !== 'application/pdf')) return false
-  const slot = sourceSlot(cap)
-  return available(cap) && !!slot && (items.every(item => slot.media_types.includes(item.media)) || !!withResources(cap, items))
+  if (!available(cap) || !sourceSlot(cap)) return false
+  const slots = cap.input_shape.slots
+  const chosen = matchInputSlots(slots, items)
+  return !!chosen && (items.length === 0 || slots.every(slot =>
+    slot.role === 'source' || slot.min_items === 0 || chosen.includes(slot)))
 }
 export function jobsFor(cap: Capability, items: Item[], options: Options): Job[] {
-  const slot = sourceSlot(cap)
-  if (!slot || !compatible(cap, items) || items.length < slot.min_items || !items.length) return []
-  const linked = withResources(cap, items)
-  const groups = linked ? [linked] : slot.max_items === 1 ? items.map(item => [item]) : [items]
-  if (!linked && groups.some(group => slot.max_items !== undefined && group.length > slot.max_items)) return []
-  if (groups.some(group => group.length > MAX_FILES_PER_TASK ||
-    group.some(item => (item.bytes ?? 0) > MAX_DOCUMENT) ||
-    group.reduce((size, item) => size + (item.bytes ?? 0), 0) > MAX_RESULT)) return []
+  if (!items.length || !compatible(cap, items)) return []
+  const slots = cap.input_shape.slots
+  const source = sourceSlot(cap)!
+  const chosen = matchInputSlots(slots, items)!
+  const sourcesOnly = chosen.every(slot => slot === source)
+  const assigned = items.map((item, index) => chosen[index].role === 'source' && !item.role
+    ? item : { ...item, role: chosen[index].role as InputRole })
+  const independent = source.max_items === 1 && sourcesOnly
+  const groups = independent ? assigned.map(item => [item]) : [assigned]
+  if (groups.some(group => {
+    const assignedSlots = matchInputSlots(slots, group)
+    return !assignedSlots || !fitsInputSlots(slots, assignedSlots) ||
+      group.length > MAX_FILES_PER_TASK || group.some(item => (item.bytes ?? 0) > MAX_DOCUMENT) ||
+      group.reduce((size, item) => size + (item.bytes ?? 0), 0) > MAX_RESULT
+  })) return []
   return groups.map(inputs => ({ label: inputs.map(i => i.label).join(', '), status: 'queued',
     intent: { action: 'process', capabilityId: cap.capability_id, options, inputs } }))
 }

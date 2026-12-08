@@ -1,3 +1,5 @@
+import { fitsInputSlots, matchInputSlots, type InputSlot } from './input-assignment.js'
+import { DocWenIssue } from './issues.js'
 import path from 'node:path'
 import { fileMedia } from './media.js'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -38,20 +40,16 @@ export function assignInputs(
   capability: Json,
   sources: Source[],
 ): { name: string; role: Input['role']; kind: Input['kind'] }[] {
-  const slots = inputSlots(capability)
-  const count = new Map<string, number>()
+  const slots = inputSlots(capability) as (Json & InputSlot)[]
+  const chosen = matchInputSlots(slots, sources)
+  if (!chosen || !fitsInputSlots(slots, chosen))
+    throw new DocWenIssue('invalid_request', 'The selected files do not match the operation.')
   const names = new Set<string>()
-  const assigned = sources.map((source, index) => {
-    const possible = slots.filter(
-      (slot) => Array.isArray(slot.media_types) && slot.media_types.includes(source.media),
-    )
-    const slot = source.role
-      ? possible.find((s) => s.role === source.role)
-      : (possible.find((s) => s.role === 'source') ?? (possible.length === 1 ? possible[0] : undefined))
-    if (!slot || (slot.kind !== 'document' && slot.kind !== 'resource'))
-      throw new Error('A selected file does not match a declared input slot.')
+  return sources.map((source, index) => {
+    const slot = chosen[index]
+    if (slot.kind !== 'document' && slot.kind !== 'resource')
+      throw new DocWenIssue('unsupported_operation')
     const role = text(slot.role) as Input['role']
-    count.set(role, (count.get(role) ?? 0) + 1)
     let name = portablePath(source.name)
     // Independent inputs may have identical basenames. Linked resource paths are part of authored Markdown.
     if (names.has(name.toLowerCase()) && role === 'source') name = `inputs/${index + 1}/${name}`
@@ -59,17 +57,6 @@ export function assignInputs(
     names.add(name.toLowerCase())
     return { name, role, kind: slot.kind as Input['kind'] }
   })
-  for (const slot of slots) {
-    const n = count.get(text(slot.role)) ?? 0
-    if (
-      typeof slot.min_items !== 'number' ||
-      n < slot.min_items ||
-      (typeof slot.max_items === 'number' && n > slot.max_items)
-    ) {
-      throw new Error(`The number of files selected for ${slot.role} does not match the capability.`)
-    }
-  }
-  return assigned
 }
 
 /** Offer the plugin's multi-step action only for layouts that can actually reach PDF. */
