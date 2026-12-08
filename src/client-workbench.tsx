@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
-import { OperationOptions } from './client-options.js'
+import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { api, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, jobsFor, LAYOUT_MERGE, resultItem, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
@@ -61,7 +61,9 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
   const setOptions = (options: Options) => binding.updateWorkbench({ options })
   const choices = catalog.capabilities.filter(cap => compatible(cap, items))
   const operation = choices.find(c => c.capability_id === selected)
+  const availability = operation && checkOptionAvailability(operation.options_schema, options, optionDrafts)
   const jobs = operation ? jobsFor(operation, items, options) : []
+  const canRun = jobs.length > 0 && availability?.unavailable.length === 0
   const layout = items.some(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument'].includes(i.media))
     && items.length >= 2 && items.every(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument', 'application/pdf'].includes(i.media))
   const pdfMerge = catalog.capabilities.some(c => c.capability_id !== LAYOUT_MERGE && available(c) &&
@@ -129,7 +131,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
         onClick={() => binding.updateWorkbench({ preview: preview === item.key ? '' : item.key })}>{t('Preview', '预览')}</button>}
       {preview === item.key && <FilePreview item={item} sessionId={binding.sessionId} t={t}/>}
       </li>)}</ol>}
-    {items.length > 0 && <form onSubmit={e => { e.preventDefault(); if (jobs.length) void binding.submit(jobs) }}>
+    {items.length > 0 && <form onSubmit={e => { e.preventDefault(); if (canRun) void binding.submit(jobs) }}>
       <label>{t('Operation', '操作')} <select aria-label={t('Operation', '操作')} value={operation?.capability_id ?? ''} onChange={e => {
         binding.updateWorkbench({ selected: e.target.value, options: workbenchOptions(choices.find(c => c.capability_id === e.target.value)), optionDrafts: {} })
       }}><option value="">{t('Choose an operation…', '选择操作…')}</option>
@@ -140,13 +142,13 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       {layout && !choices.some(c => c.capability_id === LAYOUT_MERGE || c.operation === 'merge' && c.output_media_types.includes('application/pdf')) &&
         <p>{t('Unavailable in this DocWen installation: ', '当前 DocWen 缺少可用操作：')}
           {pdfMerge ? missingRoutes.join(', ') : t('PDF merge','PDF 合并')}</p>}
-      {operation && <div key={operation.capability_id}>
-        <OperationOptions t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog}
+      {operation && availability && <div key={operation.capability_id}>
+        <OperationOptions t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog} availability={availability}
           drafts={optionDrafts} setDrafts={optionDrafts => binding.updateWorkbench({ optionDrafts })}/>
         {!jobs.length && <p>{items.length < (sourceSlot(operation)?.min_items ?? 1)
           ? t('More source files are required.', '请再添加要处理的文件。')
           : t('Check the number, size and format of the selected files.', '请检查所选文件的数量、大小和格式。')}</p>}
-        <button type="submit" disabled={!jobs.length}>{jobs.length > 1 ? t('Run batch', '批量处理') : t('Run', '开始处理')}</button>
+        <button type="submit" disabled={!canRun}>{jobs.length > 1 ? t('Run batch', '批量处理') : t('Run', '开始处理')}</button>
       </div>}
     </form>}
   </fieldset>

@@ -110,6 +110,23 @@ test('lost replies recover only the owning result and do not redispatch complete
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2], posts[0])
 })
+test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
+  const replies = [
+    ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],
+  ] as const
+  let attempt = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    const [code, status] = replies[attempt++]
+    return Response.json({ code }, { status })
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('busy'), exportJob('cancelled'), exportJob('saved')])
+  assert.deepEqual(binding.snapshot().jobs.map(job => [job.status, job.error]), [
+    ['failed', 'task_busy'], ['cancelled', undefined], ['uncertain', 'result_already_saved'],
+  ])
+})
 test('cancelling uses the running session task ID and prevents every undispatched row', async t => {
   const running = delayed<Response>()
   let runId: string | null = null, cancelId: string | undefined, runs = 0
@@ -119,7 +136,7 @@ test('cancelling uses the running session task ID and prevents every undispatche
     assert.equal(new Headers(init.headers).get('x-docwen-dsh'),'1')
     if (query.get('action') === 'cancel') {
       cancelId = JSON.parse(String(init.body)).taskId
-      running.resolve(Response.json({error:'Cancelled'},{status:409}))
+      running.resolve(Response.json({code:'request_cancelled'},{status:499}))
       return Response.json({ok:true})
     }
     if (query.get('action') === 'result') return Response.json({error:'missing'},{status:404})

@@ -388,6 +388,17 @@ async function verifyHost({
     await writeFile(fixtureImage, oldImage)
   }
   console.log('Saved Word bytes survive changes and deletion; re-export checks the current workspace image.')
+  const missingImageForm = new FormData()
+  missingImageForm.set('file0', new File(['![A figure](selected-image.png)'], 'with-image.md', { type: 'text/markdown' }))
+  missingImageForm.set('intent', JSON.stringify({
+    action: 'process', capabilityId: 'convert.markdown_source.to_docx', sources: [{ kind: 'upload', field: 'file0' }],
+  }))
+  const missingImage = await request(uri('run', {}, true), { method: 'POST', body: missingImageForm })
+  assert.equal(missingImage.status, 422)
+  const missingImageIssue = await missingImage.json()
+  assert.equal(missingImageIssue.code, 'markdown_image_missing')
+  assert.doesNotMatch(missingImageIssue.error, /selected-image\.png/u)
+
   const importForm = new FormData()
   importForm.set('file0', new File([docx], 'historic-reply.docx', { type: docxMedia }))
   importForm.set('intent', JSON.stringify({

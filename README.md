@@ -44,7 +44,7 @@ For one-file operations, selecting several files runs them in a batch. Completed
 
 The available operations depend on your DocWen installation. They can include Word and spreadsheet conversion, proofreading, text recognition, and merging or splitting PDFs. Mixing PDF, OFD and XPS requires support for those inputs. The panel shows the operations that fit the files you chose.
 
-Unfinished options stay with the current conversation when the panel is closed or resized. Fix the field highlighted in the form before running again. An optional numeric field uses the default when it is empty. If a chosen template or option becomes unavailable after **Refresh**, pick an available option or **DocWen default**.
+Unfinished options stay with the current conversation when the panel is closed or resized. Fix the field highlighted in the form before running again. An optional numeric field uses the default when it is empty. If your chosen template or value becomes unavailable after **Refresh**, pick an available value or **DocWen default**. If DocWen stops offering an entire option, select **Clear unavailable options** to keep working with the remaining settings.
 
 ## Limits and saved files
 

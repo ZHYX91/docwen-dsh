@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,8 +156,7 @@ jobs:
           npm install --prefix $ui --no-audit --no-fund --save-exact playwright@1.62.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $playwright = Join-Path $ui 'node_modules/playwright/cli.js'
-          if ($IsWindows) { node $playwright install chromium }
-          else { node $playwright install --with-deps chromium }
+          node $playwright install chromium
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NODE_PATH = Join-Path $ui 'node_modules'
           node scripts/browser-smoke.mjs

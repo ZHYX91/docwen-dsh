@@ -45,9 +45,9 @@ export interface ManagedProcess {
   waitForExit(signal?: AbortSignal): Promise<boolean>
 }
 
-export class UnconfirmedExit extends Error {
+export class UnconfirmedExit extends DocWenIssue {
   constructor(private readonly child: ManagedProcess) {
-    super('DocWen process cleanup could not be confirmed.')
+    super('process_exit_unconfirmed')
   }
 
   async confirm(): Promise<boolean> {
@@ -262,12 +262,12 @@ export async function runMachine(
       capability_id: capabilityId, inputs, options,
       output: { staging_root: { kind: 'local_path', path: staging }, staging_policy: 'require_empty' },
     })
-    const planId = text(plan.plan_id)
-    if (!planId || plan.capability_id !== capabilityId) throw new DocWenIssue('docwen_incompatible')
+    const planId = plan.plan_id
+    if (typeof planId !== 'string' || !planId || plan.capability_id !== capabilityId) throw new DocWenIssue('docwen_incompatible')
     if (plan.requires_confirmation === true) throw new Error('This DocWen plan requires explicit confirmation.')
     const accepted = await session.call('task/execute', { plan_id: planId })
-    const taskId = text(accepted.task_id)
-    if (accepted.state !== 'accepted' || !taskId) throw new DocWenIssue('docwen_incompatible')
+    const taskId = accepted.task_id
+    if (accepted.state !== 'accepted' || typeof taskId !== 'string' || !taskId) throw new DocWenIssue('docwen_incompatible')
     session.accepted(taskId)
     let sequence = 0
     while (true) {

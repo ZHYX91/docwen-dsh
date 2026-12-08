@@ -21,7 +21,7 @@ const labels: Record<string, [string, string]> = {
   export_numbering_markers: ['Export numbering markers', '导出编号标记'], to_md_enable_ocr: ['Recognize text (OCR)', '识别文字（OCR）'],
   to_md_keep_images: ['Keep images', '保留图片'],
 }
-function fieldName(key: string, t: Text) { return labels[key] ? t(...labels[key]) : key.replaceAll('_', ' ') }
+function fieldName(key: string, t: Text) { return Object.hasOwn(labels, key) ? t(...labels[key]) : key.replaceAll('_', ' ') }
 function optionLabel(value: string | number, t: Text): string {
   const names: Record<string, [string, string]> = {
     row: ['Rows','按行'], col: ['Columns','按列'], cell: ['Cells','按单元格'],
@@ -54,14 +54,57 @@ interface Props {
   schema: Schema; options: Options; setOptions(next: Options): void; catalog: Catalog; t: Text
   drafts: OptionDrafts; setDrafts(next: OptionDrafts): void
 }
-export function OperationOptions(props: Props) {
-  const { schema, drafts, t } = props
+interface Availability {
+  unavailable: string[][]
+  clearedOptions: Options
+  clearedDrafts: OptionDrafts
+}
+export function checkOptionAvailability(schema: Schema, options: Options, drafts: OptionDrafts): Availability {
+  const fields = schema.properties ?? {}
+  const unavailable: string[][] = []
+  const clearedOptions = { ...options }
+  const clearedDrafts = { ...drafts }
+  for (const key of new Set([...Object.keys(options), ...Object.keys(drafts)])) {
+    const field = Object.hasOwn(fields, key) ? fields[key] : undefined
+    if (!field || key === 'markdown_resource_bindings') {
+      unavailable.push([key])
+      delete clearedOptions[key]
+      delete clearedDrafts[key]
+    } else if (field.type === 'object') {
+      const value = options[key]
+      const draft = drafts[key]
+      const nestedOptions = value && typeof value === 'object' && !Array.isArray(value) ? value as Options : {}
+      const nested = checkOptionAvailability(field, nestedOptions, typeof draft === 'object' ? draft : {})
+      if (nested.unavailable.length) {
+        for (const path of nested.unavailable) unavailable.push([key, ...path])
+        if (value !== undefined) clearedOptions[key] = nested.clearedOptions
+        if (Object.keys(nested.clearedDrafts).length) clearedDrafts[key] = nested.clearedDrafts
+        else delete clearedDrafts[key]
+      }
+    }
+  }
+  return { unavailable, clearedOptions, clearedDrafts }
+}
+
+export function OperationOptions(props: Props & { availability: Availability }) {
+  const { schema, drafts, t, availability } = props
   const fields = Object.entries(schema.properties ?? {}).filter(([key]) => key !== 'markdown_resource_bindings')
   const required = (key: string) => schema.required?.includes(key) === true
   const basic = fields.filter(([key]) => required(key))
   const optional = fields.filter(([key]) => !required(key))
   const [expanded, setExpanded] = useState(() => optional.some(([key]) => Object.hasOwn(drafts, key)))
   return <>
+    {availability.unavailable.length > 0 && <div>
+      <p role="alert">{t('These options are no longer available. Clear them to continue.',
+        '以下选项已不可用。请先清除它们，再继续。')}</p>
+      <ul>{availability.unavailable.map(path => <li key={JSON.stringify(path)}>{path.map(key => fieldName(key, t)).join(' › ')}</li>)}</ul>
+      <button type="button" onClick={event => {
+        const form = event.currentTarget.form
+        props.setOptions(availability.clearedOptions)
+        props.setDrafts(availability.clearedDrafts)
+        requestAnimationFrame(() => form?.querySelector<HTMLButtonElement>('button[type="submit"]:enabled')?.focus())
+      }}>{t('Clear unavailable options', '清除不可用选项')}</button>
+    </div>}
     {basic.length > 0 && <OptionFields {...props} schema={{ ...schema, properties: Object.fromEntries(basic) }}/>}
     {optional.length > 0 && <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}
       onInvalidCapture={e => {

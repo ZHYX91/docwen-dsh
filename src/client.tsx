@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
-import { OperationOptions } from './client-options.js'
+import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
@@ -59,16 +59,19 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
   const setOptions = (options: Options) => binding.updateExportOptions(scope, options)
   const drafts = state.exportOptionDrafts[scope] ?? {}
   if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前 DocWen 未提供 Markdown 转 Word。')}</p>
+  const availability = checkOptionAvailability(cap.options_schema, options, drafts)
+  const blocked = availability.unavailable.length > 0 || !replies.length
   return <form onSubmit={e => {
     e.preventDefault()
+    if (blocked) return
     void binding.submit([{ label: replies.map(r => r.label).join(' · '), status: 'queued',
       intent: { action: 'export', messageIds: replies.map(r => r.id), options } }])
   }}>
     <fieldset disabled={state.running || !!state.active || state.connection.status !== 'ready'}>
       <legend>{t('Word export', '导出 Word')}</legend>
-      <OperationOptions schema={cap.options_schema} options={options} setOptions={setOptions} catalog={catalog} t={t}
+      <OperationOptions schema={cap.options_schema} options={options} setOptions={setOptions} catalog={catalog} t={t} availability={availability}
         drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
-      <button type="submit" disabled={!replies.length}>{replies.length > 1 ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
+      <button type="submit" disabled={blocked}>{replies.length > 1 ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
     </fieldset>
   </form>
 }

@@ -415,15 +415,15 @@ test('a catalog probe keeps its process ownership until the original exit is con
   const { service, confirmExit, launches } = harness(root, 'awaiting-exit')
   const signal = new AbortController().signal
   try {
-    await assert.rejects(service.catalog('s', signal), /cleanup could not be confirmed/)
+    await assert.rejects(service.catalog('s', signal), { code: 'process_exit_unconfirmed' })
     assert.equal(launches(), 1)
-    await assert.rejects(service.catalog('s', signal), /cleanup could not be confirmed/)
+    await assert.rejects(service.catalog('s', signal), { code: 'process_exit_unconfirmed' })
     assert.equal(launches(), 1, 'retrying the probe must not create another child')
-    await assert.rejects(service.submit('s', randomUUID(), signal, async () => ({ intent: {} })), /cleanup could not be confirmed/)
+    await assert.rejects(service.submit('s', randomUUID(), signal, async () => ({ intent: {} })), { code: 'process_exit_unconfirmed' })
     assert.equal(launches(), 1, 'a second child must not start for a session with an unconfirmed exit')
     assert.equal((await service.active('s'))?.phase, 'awaiting_exit')
     for (const session of ['s2', 's3', 's4']) {
-      await assert.rejects(service.catalog(session, signal), /cleanup could not be confirmed/)
+      await assert.rejects(service.catalog(session, signal), { code: 'process_exit_unconfirmed' })
     }
     await assert.rejects(service.catalog('s5', signal), /checking other installations/)
     assert.equal(launches(), 4)
@@ -465,7 +465,7 @@ test('unloading removes private task staging if its previously uncertain exit is
   const { service, confirmExit } = harness(root, 'awaiting-exit')
   try {
     await assert.rejects(service.submit('s', randomUUID(), new AbortController().signal, async () =>
-      ({ intent: { action: 'process', capabilityId: merge.capability_id, sources: [{ kind: 'workspace', path: 'demo.pdf' }] } })), /cleanup could not be confirmed/)
+      ({ intent: { action: 'process', capabilityId: merge.capability_id, sources: [{ kind: 'workspace', path: 'demo.pdf' }] } })), { code: 'process_exit_unconfirmed' })
     const storage = await service.store.root('s')
     assert.equal((await readdir(storage)).length, 1)
     confirmExit()

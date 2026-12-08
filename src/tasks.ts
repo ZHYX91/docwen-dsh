@@ -248,7 +248,7 @@ export class DocumentTasks {
   cancel(id: string, taskId: string) {
     const task = this.running.get(id)
     if (!task || task.id !== taskId) return false
-    task.control.abort(new Error('The document task was cancelled.'))
+    task.control.abort(new DocWenIssue('request_cancelled'))
     return true
   }
   closeSession(id: string) {
@@ -320,7 +320,7 @@ export class DocumentTasks {
     ])
     const done = this.scope(id, signal).then(async (scope) => {
       if (await this.store.exists(id, taskId))
-        throw new Busy('This task already has a saved result. Reopen it from the session panel.')
+        throw new DocWenIssue('result_already_saved')
       let uploadRoot: Promise<string> | undefined
       try {
         const { intent, uploads } = await open(signal, () => uploadRoot ??= this.store.staging(id))
@@ -526,8 +526,7 @@ export class DocumentTasks {
                 signal,
               )
           }
-          if (!image)
-            throw new Error('Select the image referenced by this Markdown file: ' + relative.slice(0, 120))
+          if (!image) throw new DocWenIssue('markdown_image_missing')
           if (!IMAGE_MEDIA.has(image.media))
             throw new Error('The selected Markdown resource is not a supported raster image.')
           size += image.bytes.length

@@ -5,12 +5,12 @@ import { readWorkspaceFile, type WorkspaceFiles } from '../src/history.js'
 
 const signal = new AbortController().signal
 const file = { id: 'word', path: 'Report.docx', sha256: 'f'.repeat(64), media: 'application/test', bytes: 50 }
-const result = { id: 'result-1', label: 'Report', created: '', primary: file.id, files: [file], warnings: [] }
+const result = { id: 'result-1', label: 'Report', created: '', primary: file.id, files: [file], warnings: [] as string[] }
 const session = (id: string) => ({
   id, appended: [] as unknown[], append(event: string, data: unknown) { this.appended.push({ event, data }) },
 })
 
-function mount() {
+function mount(saved = result) {
   type Command = Parameters<NonNullable<EntryHost['commands']>['register']>[0]
   type Tool = Parameters<NonNullable<EntryHost['tools']>['register']>[0]
   let command!: Command
@@ -24,9 +24,9 @@ function mount() {
     on(_event, listener) { notify = listener },
   }
   const api: EntryApi = {
-    async list() { return { results: [result] } },
+    async list() { return { results: [saved] } },
     async catalog() { return { capabilities: [], templates: [], numberingSchemes: [], optimizations: [] } },
-    async run(...input) { calls.push(input); return result },
+    async run(...input) { calls.push(input); return saved },
     cancel() { return true },
     async delivery() { return [{ path: '/private/task/result/Report.docx' }] },
   }
@@ -71,6 +71,20 @@ test('model reports opaque result identity; the host presents only after authori
   assert.deepEqual(own.appended, [{ event: 'deliverables/presented', data: {
     turn: 8, callId: 'call-2', files: [{ path: '/private/task/result/Report.docx' }],
   } }])
+})
+
+test('reports skipped proofreading on both entry points without exposing unknown diagnostics', async () => {
+  const { command, tool } = mount({ ...result, warnings: ['proofread_skipped', '/private/core detail'] })
+  const agent = { session: session('warning') }
+  const commandResult = await command.handler({ agent, signal, attachments: [], rawInput: ' export reply' })
+  assert.equal(commandResult.kind, 'success')
+  assert.match(commandResult.text, /could not run the requested proofreading checks/u)
+  assert.doesNotMatch(commandResult.text, /private/u)
+  for (const args of [{ action: 'export', messageIds: ['reply'] }, { action: 'results' }]) {
+    const output = JSON.stringify(await tool.execute(args, { agent, signal, callId: 'warning' }))
+    assert.match(output, /"code":"proofread_skipped"/u)
+    assert.doesNotMatch(output, /private/u)
+  }
 })
 
 test('model arguments cannot choose another session, supply host references, or name files outside the workspace', async () => {

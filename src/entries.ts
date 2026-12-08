@@ -75,9 +75,19 @@ function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Jso
   throw new DocWenIssue('invalid_request', help)
 }
 
+const warningMessages = new Map([
+  ['proofread_skipped', 'DocWen saved the file and could not run the requested proofreading checks.'],
+  ['saved_with_warnings', 'Open the saved file to check its contents.'],
+])
+
 function summary(result: Result) {
+  const warnings = [...new Set(result.warnings)].flatMap(code => {
+    const message = warningMessages.get(code)
+    return message ? [{ code, message }] : []
+  })
   return { id: result.id, label: result.label, primary: result.primary,
-    files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })) }
+    files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })),
+    warnings }
 }
 
 function catalogView(catalog: MachineCatalog, capabilityId?: string): Json {
@@ -136,8 +146,14 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
       try {
         const args = commandInput(rawInput, attachments)
         const { value, result } = await invoke(agent.session, args, signal, attachments)
-        return { kind: 'success', text: result ? `Saved ${result.label} (${result.id}). Open DocWen in the session panel.`
-          : 'help' in value ? String(value.help) : JSON.stringify(value, null, 2) }
+        if (result) {
+          const saved = summary(result)
+          return { kind: 'success', text: [
+            `Saved ${saved.label} (${saved.id}). Open DocWen in the session panel.`,
+            ...saved.warnings.map(warning => warning.message),
+          ].join('\n') }
+        }
+        return { kind: 'success', text: 'help' in value ? String(value.help) : JSON.stringify(value, null, 2) }
       } catch (error) {
         signal.throwIfAborted()
         return { kind: 'error', text: documentIssue(error).message }

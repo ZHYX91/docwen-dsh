@@ -259,11 +259,13 @@ export class SessionBinding {
           if (saved) {
             this.acceptResult(saved)
             queue[index] = finish(queue[index], 'done', taskId)
-          } else if (this.state.stopping && error instanceof HttpFailure && error.status < 500 &&
-            error.code !== 'process_exit_unconfirmed') {
+          } else if (error instanceof HttpFailure && error.code === 'request_cancelled') {
             queue[index] = finish(queue[index], 'cancelled')
           } else {
-            const rejected = error instanceof HttpFailure && [400, 403, 404, 413, 422].includes(error.status)
+            const rejected = error instanceof HttpFailure && (
+              [400, 403, 404, 413, 422].includes(error.status) ||
+              (error.code === 'task_busy' && jobs[index].status !== 'uncertain')
+            )
             queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
               error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }
           }
