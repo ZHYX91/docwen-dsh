@@ -1,9 +1,9 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets, portablePath } from './documents.js'
+import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
 import { DocWenIssue } from './issues.js'
 import { object, objects, text } from './machine.js'
-import { attachmentKey } from './task-request.js'
+import { attachmentKey, isInputFilename } from './task-request.js'
 
 type Json = Record<string, unknown>
 export type AdmittedAttachment = { type: 'file' | 'image'; attachment: Json }
@@ -114,8 +114,8 @@ function inferredAttachmentName(ref: Json): string | undefined {
 
 export function attachmentName(ref: Json): string {
   const name = inferredAttachmentName(ref)
-  if (!name) throw new DocWenIssue('invalid_request', 'A selected attachment has no recognized filename or image type.')
-  return portablePath(name)
+  if (!isInputFilename(name)) throw new DocWenIssue('invalid_request', 'A selected attachment has no recognized filename or image type.')
+  return name
 }
 
 export function selectAttachment(

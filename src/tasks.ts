@@ -8,6 +8,7 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
+  isPortablePath,
   MAX_DOCUMENT,
   MAX_RESULT,
   portablePath,
@@ -56,7 +57,7 @@ import {
 } from './machine.js'
 import { fileMedia } from './media.js'
 import { DocWenIssue, permissionDenied, type IssueCode } from './issues.js'
-import { parseTaskRequest, type TaskRequest } from './task-request.js'
+import { isInputFilename, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
@@ -364,18 +365,21 @@ export class DocumentTasks {
     limit = MAX_DOCUMENT,
   ): Promise<Source> {
     signal.throwIfAborted()
+    const logicalPath = desc.logicalPath === undefined ? undefined : text(desc.logicalPath)
+    if (logicalPath !== undefined && !isPortablePath(logicalPath))
+      throw new DocWenIssue('invalid_request', 'Choose a portable logical path for the input.')
     let name: string, bytes: Uint8Array, media: string
     if (desc.kind === 'workspace') {
       const locator = text(desc.path)
-      name = portablePath(path.posix.basename(locator.replaceAll('\\', '/')))
+      name = path.posix.basename(locator.replaceAll('\\', '/'))
       media = mediaFor(name)
       bytes = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
     } else if (desc.kind === 'upload') {
       const file = uploads.get(text(desc.field))
       if (!file) throw new DocWenIssue('file_not_found')
       if (file.size > limit) throw new DocWenIssue('input_too_large')
-      name = portablePath(file.name)
-      if (name.includes('/')) throw new Error('An uploaded filename must be a basename.')
+      if (!isInputFilename(file.name)) throw new DocWenIssue('invalid_request', 'An uploaded filename must be a basename.')
+      name = file.name
       media = mediaFor(name)
       bytes = file instanceof File ? new Uint8Array(await file.arrayBuffer()) : await readLimited(file.path, limit, signal)
       if (bytes.byteLength !== file.size) throw new Error('The selected upload changed size.')
@@ -419,7 +423,8 @@ export class DocumentTasks {
     } else throw new Error('Unknown input source.')
     if (bytes.length > limit) throw new DocWenIssue('input_too_large')
     return {
-      name: desc.logicalPath === undefined ? name : portablePath(desc.logicalPath),
+      name,
+      logicalPath,
       bytes,
       media,
       role: typeof desc.role === 'string' ? desc.role : undefined,
@@ -508,15 +513,15 @@ export class DocumentTasks {
       if (!relative || /^(?:[a-z][a-z\d+.\-]*:|\/)/iu.test(relative) || relative.includes('\0')) {
         throw new Error('Markdown images must use a relative path to a selected or session resource.')
       }
-      const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.name), relative))
+      const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.logicalPath ?? source.name), relative))
       let image = resources.get(logical)
       if (!image) {
-        const selected = sources.filter((s) => s !== source && s.name === logical && IMAGE_MEDIA.has(s.media))
+        const selected = sources.filter((s) => s !== source && (s.logicalPath ?? s.name) === logical && IMAGE_MEDIA.has(s.media))
         if (!selected.length && (desc.kind === 'upload' || desc.kind === 'attachment')) {
           const basename = path.posix.basename(relative)
           selected.push(
             ...sources.filter(
-              (s) => s !== source && s.name === basename && IMAGE_MEDIA.has(s.media),
+              (s) => s !== source && (s.logicalPath ?? s.name) === basename && IMAGE_MEDIA.has(s.media),
             ),
           )
         }
@@ -565,7 +570,7 @@ export class DocumentTasks {
     }
     for (const image of new Set(resources.values())) {
       const ext = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === image.media)!
-      image.name = `images/asset-${sources.indexOf(image) + 1}${ext}`
+      image.logicalPath = `images/asset-${sources.indexOf(image) + 1}${ext}`
     }
     const bound = bindImagePaths(markdown, paths)
     source.bytes = Buffer.from(bound.markdown)

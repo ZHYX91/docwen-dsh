@@ -14,12 +14,15 @@ export function hash(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+export function isPortablePath(name: string): boolean {
+  return name.length <= 1024 && !name.split('/').some(segment =>
+    segment === '' || segment === '.' || segment === '..' || /[\\:\x00-\x1f<>|"*?]/u.test(segment) ||
+    /[. ]$/u.test(segment) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(segment))
+}
+
 export function portablePath(value: unknown): string {
   const name = text(value)
-  if (name.length > 1024 || name.split('/').some(segment =>
-    segment === '' || segment === '.' || segment === '..' || /[\\:\x00-\x1f<>|"*?]/u.test(segment) ||
-    /[. ]$/u.test(segment) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(segment)
-  )) throw new Error('DocWen returned a nonportable file path.')
+  if (!isPortablePath(name)) throw new Error('DocWen returned a nonportable file path.')
   return name
 }
 

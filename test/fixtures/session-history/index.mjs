@@ -96,13 +96,13 @@ export function apply(ctx) {
       seeded = true
       const [attachment, cover] = await ctx.attachments.saveImages([
         { data: Buffer.from(redPng, 'base64'), mediaType: 'image/png', name: 'session.png' },
-        { data: Buffer.from(redPng, 'base64'), mediaType: 'image/png', name: 'cover.png' },
+        { data: Buffer.from(redPng, 'base64'), mediaType: 'image/png', name: 'Chapter 1: Draft.png' },
       ])
-      if (attachment.attachmentId !== cover.attachmentId || attachment.name !== 'session.png' || cover.name !== 'cover.png') {
+      if (attachment.attachmentId !== cover.attachmentId || attachment.name !== 'session.png' || cover.name !== 'Chapter 1: Draft.png') {
         throw new Error('The installed host did not preserve both names for one attachment ID.')
       }
       const linkedNote = await ctx.attachments.saveFile({
-        name: 'linked-note.md', data: Buffer.from('# Attached note\n\n![Session](session.png)\n\n![Cover](images/cover.png)'),
+        name: 'linked-note.md', data: Buffer.from('# Attached note\n\n![Session](session.png)\n\n![Cover](images/Chapter%201%3A%20Draft.png)'),
       })
       const ambiguousNote = await ctx.attachments.saveFile({
         name: 'ambiguous-note.md', data: Buffer.from('# Ambiguous note\n\n![First](a/session.png)\n\n![Second](b/session.png)'),

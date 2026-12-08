@@ -45,9 +45,13 @@ export function attachmentKey(id: string, name?: string): string {
   return JSON.stringify([id, name])
 }
 
+export function isInputFilename(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\\/\x00-\x1f]/u.test(value) &&
+    value !== '.' && value !== '..'
+}
+
 function attachmentFilename(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 1024 || /[\\/\x00-\x1f]/u.test(value) ||
-      value === '.' || value === '..') invalid('Choose the attachment by its filename.')
+  if (!isInputFilename(value)) invalid('Choose the attachment by its filename.')
   return value
 }
 

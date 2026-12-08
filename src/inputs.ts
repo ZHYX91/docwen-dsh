@@ -5,7 +5,8 @@ import { fileMedia } from './media.js'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Nodes } from 'mdast'
 import { object, objects, text, type Input } from './machine.js'
-import { portablePath } from './documents.js'
+import { isPortablePath, portablePath } from './documents.js'
+import { isInputFilename } from './task-request.js'
 
 export type Json = Record<string, unknown>
 export const MIXED = 'docwen-dsh.merge-layouts'
@@ -19,6 +20,7 @@ export function mediaFor(name: string): string {
 
 export interface Source {
   name: string
+  logicalPath?: string
   media: string
   bytes: Uint8Array
   role?: string
@@ -40,12 +42,25 @@ export function assignInputs(
   if (!chosen || !fitsInputSlots(slots, chosen))
     throw new DocWenIssue('invalid_request', 'The selected files do not match the operation.')
   const names = new Set<string>()
+  const reserved = new Set(sources.flatMap(source => {
+    const name = source.logicalPath ?? source.name
+    return isPortablePath(name) ? [name.toLowerCase()] : []
+  }))
   return sources.map((source, index) => {
     const slot = chosen[index]
     if (slot.kind !== 'document' && slot.kind !== 'resource')
       throw new DocWenIssue('unsupported_operation')
     const role = text(slot.role) as Input['role']
-    let name = portablePath(source.name)
+    let name = source.logicalPath ?? source.name
+    if (source.logicalPath === undefined && isInputFilename(name) && !isPortablePath(name)) {
+      const extension = path.posix.extname(name)
+      const suffix = /^\.[a-z0-9]{1,12}$/iu.test(extension) ? extension : ''
+      let attempt = 0
+      do {
+        name = `source-${index + 1}-${++attempt}${suffix}`
+      } while (reserved.has(name.toLowerCase()) || names.has(name.toLowerCase()))
+    }
+    name = portablePath(name)
     // Independent inputs may have identical basenames. Linked resource paths are part of authored Markdown.
     if (names.has(name.toLowerCase()) && role === 'source') name = `inputs/${index + 1}/${name}`
     if (names.has(name.toLowerCase())) throw new Error('Two selected resources have the same logical path.')

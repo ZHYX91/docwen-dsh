@@ -5,6 +5,8 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
+import { DocWenIssue } from './issues.js'
+import { isInputFilename } from './task-request.js'
 
 export const MAX_JSON = 256 * 1024
 const MAX_MULTIPART = MAX_RESULT + 1024 * 1024
@@ -42,9 +44,9 @@ export async function receiveUploads(request: Request, contentType: string, root
     else intent = value
   })
   parser.on('file', (key, input, name) => {
-    if (!/^file\d{1,2}$/u.test(key) || !name || uploads.has(key)) {
+    if (!/^file\d{1,2}$/u.test(key) || !isInputFilename(name) || uploads.has(key)) {
       input.resume()
-      fail(new Error('Invalid or duplicate file upload.'))
+      fail(new DocWenIssue('invalid_request', 'Choose a file by its basename.'))
       return
     }
     const file = { name, path: path.join(root, key), size: 0 }

@@ -137,17 +137,17 @@ async function checkBrowser(host) {
     const runFile = fileProcessing.getByRole('button', { name: 'Run', exact: true })
     await attached.selectOption({ label: 'linked-note.md' })
     await attached.selectOption({ label: 'session.png' })
-    await attached.selectOption({ label: 'cover.png' })
-    const coverItem = fileProcessing.getByRole('listitem').filter({ hasText: 'cover.png' })
+    await attached.selectOption({ label: 'Chapter 1: Draft.png' })
+    const coverItem = fileProcessing.getByRole('listitem').filter({ hasText: 'Chapter 1: Draft.png' })
     const [coverPreview] = await Promise.all([
       page.waitForResponse(response => {
         const query = new URL(response.url()).searchParams
-        return query.get('action') === 'source-preview' && query.get('attachmentName') === 'cover.png'
+        return query.get('action') === 'source-preview' && query.get('attachmentName') === 'Chapter 1: Draft.png'
       }),
       coverItem.getByRole('button', { name: 'Preview', exact: true }).click(),
     ])
     assert.ok(coverPreview.ok())
-    await coverItem.getByRole('img', { name: 'cover.png', exact: true }).waitFor()
+    await coverItem.getByRole('img', { name: 'Chapter 1: Draft.png', exact: true }).waitFor()
     await operation.selectOption('convert.markdown_source.to_docx')
     const attachedId = await runFromButton(page, host.sessionId, runFile)
     const attachedResponse = await host.request(host.uri('file', { resultId: attachedId }))

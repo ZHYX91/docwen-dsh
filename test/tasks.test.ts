@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { collectBundle, hash } from '../src/documents.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
-import { bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
+import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
 import { MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { ResultStore } from '../src/result-store.js'
@@ -64,6 +64,7 @@ test('binds referenced images without rewriting code, ordinary links or visible 
  * verified separately against Core; this fixture exercises deterministic failure/cancellation. */
 function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit') {
   const planned: string[] = []
+  const plannedInputNames: string[][] = []
   let cancel = () => {}
   let exitConfirmed = mode !== 'awaiting-exit'
   let launches = 0
@@ -79,7 +80,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
     )
     let task: {
       capability_id: string
-      inputs: { locator: { path: string } }[]
+      inputs: { locator: { path: string }; logical_path: string }[]
       output: { staging_root: { path: string } }
     }
     const send = (frame: object) => {
@@ -103,6 +104,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
         case 'task/plan':
           task = r.params
           planned.push(task.capability_id)
+          plannedInputNames.push(task.inputs.map(input => input.logical_path))
           return reply({ plan_id: 'p', capability_id: task.capability_id })
         case 'task/cancel':
           return reply({})
@@ -199,7 +201,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
   }
   const service = new DocumentTasks(ports, new ResultStore(root), 'docwen')
   cancel = () => service.closeSession('s')
-  return { service, planned, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
+  return { service, planned, plannedInputNames, launches: () => launches, confirmExit: () => { exitConfirmed = true } }
 }
 
 test('connection classifies executable permissions and separates its deadline from caller cancellation', async t => {
@@ -276,11 +278,12 @@ test('oversized workspace files report the preview limit before reading bytes', 
 
 test('preview and run disambiguate attachment filenames within the current conversation', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-attachment-alias-'))
-  const { service } = harness(root, 'ok')
+  const { service, plannedInputNames } = harness(root, 'ok')
   const { routeHandler } = await import('../src/host.js')
   const dispatch = routeHandler(service)
   const signal = new AbortController().signal
-  const names = ['one.txt', 'two.txt']
+  const chapter = 'Chapter 1: Draft.txt'
+  const names = ['one.txt', chapter]
   const bytes = Buffer.from('shared contents')
   const record = (name: string) => ({ type: 'file' as const, attachment: { attachmentId: 'stored', name, bytes: bytes.length } })
   const reads: unknown[] = []
@@ -300,24 +303,76 @@ test('preview and run disambiguate attachment filenames within the current conve
     const ambiguous = await preview('s')
     assert.equal(ambiguous.status, 422)
     assert.equal((await ambiguous.json()).code, 'attachment_ambiguous')
-    assert.equal((await preview('other', 'two.txt')).status, 404)
+    assert.equal((await preview('other', chapter)).status, 404)
     assert.equal((await preview('s', 'another.txt')).status, 404)
     assert.deepEqual(reads, [])
-    const exact = await preview('s', 'two.txt')
+    assert.equal((await preview('s', 'one.txt')).status, 200)
+    const exact = await preview('s', chapter)
     assert.equal(exact.status, 200)
     assert.equal(await exact.text(), bytes.toString())
-    assert.deepEqual(reads, ['two.txt'])
+    assert.deepEqual(reads, ['one.txt', chapter])
 
     await assert.rejects(service.run('s', { action: 'process', capabilityId: merge.capability_id,
       sources: [{ kind: 'attachment', attachmentId: 'stored' }] }, signal), { code: 'attachment_ambiguous' })
-    assert.deepEqual(reads, ['two.txt'])
+    assert.deepEqual(reads, ['one.txt', chapter])
     const source = (attachmentName: string) => ({ kind: 'attachment', attachmentId: 'stored', attachmentName })
-    const request = { action: 'process', capabilityId: merge.capability_id, sources: [source('only.pdf'), source('new.pdf')] }
-    const current = ['only.pdf', 'new.pdf'].map(record)
+    const pdf = 'Chapter 1: Draft.pdf'
+    const request = { action: 'process', capabilityId: merge.capability_id, sources: [source(pdf), source('new.pdf')] }
+    const current = [pdf, 'new.pdf'].map(record)
     const saved = await service.run('other', request, signal, current)
-    assert.equal(saved.label, 'only.pdf (+1)')
-    assert.deepEqual(reads, ['two.txt', 'only.pdf', 'new.pdf'])
+    assert.equal(saved.label, pdf + ' (+1)')
+    assert.deepEqual(reads, ['one.txt', chapter, pdf, 'new.pdf'])
+    assert.deepEqual(plannedInputNames, [['source-1-1.pdf', 'new.pdf']])
     await assert.rejects(service.run('other', request, signal), { code: 'file_not_found' })
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('only implicit basenames can be mapped to a portable logical path', () => {
+  const input = (name: string, logicalPath?: string) => ({ name, logicalPath, media: PDF, bytes: new Uint8Array() })
+  assert.deepEqual(assignInputs(merge, [input('Chapter 1: Draft.pdf'), input('report.pdf', 'source-1-1.pdf')])
+    .map(item => item.name), ['source-1-2.pdf', 'source-1-1.pdf'])
+  assert.throws(() => assignInputs(merge, [input('chapter.pdf', 'Chapter 1: Draft.pdf'), input('report.pdf')]), /nonportable/)
+  assert.throws(() => assignInputs(merge, [input('../Chapter 1: Draft.pdf'), input('report.pdf')]), /nonportable/)
+})
+
+test('workspace and multipart names reach Machine under portable aliases without changing filenames', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-native-basenames-'))
+  const { service, plannedInputNames } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const names = ['Chapter 1: Workspace.pdf', 'Chapter 2: Upload.pdf']
+  const actual = '/workspace/' + names[0]
+  const data = new Uint8Array([1, 2, 3])
+  service.ports.workspaceFiles.scopeOf = async (sessionId) => ({ sessionId, workspaceRoot: '/workspace' })
+  const stat = { absolutePath: actual, version: 'fixture', bytes: data.byteLength }
+  service.ports.workspaceFiles.stat = async (_scope, file) => { assert.equal(file, actual); return stat }
+  service.ports.workspaceFiles.readBytes = async (_scope, file) => {
+    assert.equal(file, actual)
+    return { ...stat, data, offset: 0, eof: true }
+  }
+  const makeRequest = (name: string, logicalPath?: string) => {
+    const form = new FormData()
+    form.append('file0', new File([data], name))
+    form.append('intent', JSON.stringify({ action: 'process', capabilityId: merge.capability_id,
+      sources: [{ kind: 'workspace', path: names[0] }, { kind: 'upload', field: 'file0', logicalPath }] }))
+    return new Request('http://test/api/docwen-dsh/upload?sessionId=s&action=run', {
+      method: 'POST', body: form, headers: { 'x-docwen-dsh': '1' },
+    })
+  }
+  try {
+    const reply = await dispatch(makeRequest(names[1]))
+    assert.equal(reply.status, 200)
+    assert.equal((await reply.json()).label, names[0] + ' (+1)')
+    assert.deepEqual(plannedInputNames, [['source-1-1.pdf', 'source-2-1.pdf']])
+    for (const request of [makeRequest('folder/' + names[1]), makeRequest(names[1], 'unsafe: Logical.pdf')]) {
+      const rejected = await dispatch(request)
+      assert.equal(rejected.status, 400)
+      assert.equal((await rejected.json()).code, 'invalid_request')
+    }
+    assert.equal(plannedInputNames.length, 1)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
