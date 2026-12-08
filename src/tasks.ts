@@ -493,8 +493,8 @@ export class DocumentTasks {
     }
   }
 
-  /** Resolve authored Markdown images only from selected resources, the source workspace directory,
-   * or the same previously verified Bundle. Local uploads never grant access to neighbouring files. */
+  /** Resolve Markdown images from selected resources, the source workspace directory,
+   * or the same verified bundle. Uploads and attachments only use selected images. */
   private async markdownSources(scope: Scope, descriptors: Json[], sources: Source[], signal: AbortSignal) {
     const index = sources.findIndex((s) => s.media === MARKDOWN && (!s.role || s.role === 'source'))
     if (index < 0) return
@@ -506,6 +506,7 @@ export class DocumentTasks {
     const desc = descriptors[index]
     const paths = new Map<string, string>()
     const resources = new Map<string, Source>()
+    const assignedPaths = new Map<Source, string>()
     let size = sources.reduce((n, s) => n + s.bytes.length, 0)
     for (const { token, url } of targets) {
       if (paths.has(token)) continue
@@ -513,18 +514,19 @@ export class DocumentTasks {
       if (!relative || /^(?:[a-z][a-z\d+.\-]*:|\/)/iu.test(relative) || relative.includes('\0')) {
         throw new Error('Markdown images must use a relative path to a selected or session resource.')
       }
-      let image = resources.get(relative)
+      const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.name), relative))
+      let image = resources.get(logical)
       if (!image) {
-        const logical = path.posix.normalize(path.posix.join(path.posix.dirname(source.name), relative))
         const selected = sources.filter((s) => s !== source && s.name === logical && IMAGE_MEDIA.has(s.media))
-        if (!selected.length && desc.kind === 'upload') {
+        if (!selected.length && (desc.kind === 'upload' || desc.kind === 'attachment')) {
+          const basename = path.posix.basename(relative)
           selected.push(
             ...sources.filter(
-              (s) => s !== source && s.name === path.posix.basename(relative) && IMAGE_MEDIA.has(s.media),
+              (s) => s !== source && s.name === basename && IMAGE_MEDIA.has(s.media),
             ),
           )
         }
-        if (selected.length > 1) throw new Error('A Markdown image has more than one matching resource.')
+        if (selected.length > 1) throw new DocWenIssue('markdown_image_ambiguous')
         image = selected[0]
         if (!image) {
           if (desc.kind === 'workspace') {
@@ -557,8 +559,11 @@ export class DocumentTasks {
           if (size > MAX_RESULT) throw new Error('The document and linked resources are too large.')
           sources.push(image)
         }
+        const previous = assignedPaths.get(image)
+        if (previous !== undefined && previous !== logical) throw new DocWenIssue('markdown_image_ambiguous')
+        assignedPaths.set(image, logical)
         image.role = 'linked_resource'
-        resources.set(relative, image)
+        resources.set(logical, image)
       }
       const num = sources.indexOf(image) + 1
       const ext = Object.keys(IMAGE_TYPES).find((key) => IMAGE_TYPES[key] === image.media)!

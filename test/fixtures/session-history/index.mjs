@@ -97,6 +97,12 @@ export function apply(ctx) {
       const [attachment] = await ctx.attachments.saveImages([
         { data: Buffer.from(redPng, 'base64'), mediaType: 'image/png', name: 'session.png' },
       ])
+      const linkedNote = await ctx.attachments.saveFile({
+        name: 'linked-note.md', data: Buffer.from('# Attached note\n\n![Photo](images/session.png)'),
+      })
+      const ambiguousNote = await ctx.attachments.saveFile({
+        name: 'ambiguous-note.md', data: Buffer.from('# Ambiguous note\n\n![First](a/session.png)\n\n![Second](b/session.png)'),
+      })
       const messageId = randomUUID()
       replyId = messageId
       const markdown = [
@@ -124,6 +130,8 @@ export function apply(ctx) {
           content: [
             { type: 'text', text: 'Review these images.' },
             { type: 'image', attachment },
+            { type: 'file', attachment: linkedNote },
+            { type: 'file', attachment: ambiguousNote },
           ],
         },
         { surfaceOp: 'append' },

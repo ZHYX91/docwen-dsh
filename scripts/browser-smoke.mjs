@@ -130,6 +130,35 @@ async function checkBrowser(host) {
     await page.getByRole('button', { name: 'Check again', exact: true }).click()
     await openPanel(page)
     await capture(page, 'connection-ready')
+    step = 'converting Markdown and its image from the session attachments'
+    const fileProcessing = page.getByRole('group', { name: 'File processing', exact: true })
+    const attached = fileProcessing.getByRole('combobox', { name: 'Session attachment', exact: true })
+    const operation = fileProcessing.getByRole('combobox', { name: 'Operation', exact: true })
+    const runFile = fileProcessing.getByRole('button', { name: 'Run', exact: true })
+    await attached.selectOption({ label: 'linked-note.md' })
+    await attached.selectOption({ label: 'session.png' })
+    await operation.selectOption('convert.markdown_source.to_docx')
+    const attachedId = await runFromButton(page, host.sessionId, runFile)
+    const attachedResponse = await host.request(host.uri('file', { resultId: attachedId }))
+    assert.ok(attachedResponse.ok)
+    const attachedDocx = unzipSync(new Uint8Array(await attachedResponse.arrayBuffer()))
+    assert.match(strFromU8(attachedDocx['word/document.xml']), /Attached note/u)
+    assert.equal(Object.keys(attachedDocx).filter(name => name.startsWith('word/media/')).length, 1)
+    const removeFile = fileProcessing.getByRole('button', { name: 'Remove', exact: true })
+    while (await removeFile.count()) await removeFile.first().click()
+
+    step = 'rejecting one image reused for two different relative paths'
+    await attached.selectOption({ label: 'ambiguous-note.md' })
+    await attached.selectOption({ label: 'session.png' })
+    await operation.selectOption('convert.markdown_source.to_docx')
+    const [ambiguous] = await Promise.all([
+      page.waitForResponse(response => isRun(response.request(), host.sessionId)),
+      runFile.click(),
+    ])
+    assert.equal(ambiguous.status(), 422)
+    assert.equal((await ambiguous.json()).code, 'markdown_image_ambiguous')
+    await page.getByText(/Some image paths match the same filename/).waitFor()
+    while (await removeFile.count()) await removeFile.first().click()
     step = 'retaining unfinished page numbers when the host remounts the panel'
     await page.getByLabel('Local files').setInputFiles({ name: 'page-draft.pdf', mimeType: 'application/pdf', buffer: twoPagePdf() })
     const partition = host.catalog.capabilities.find(cap => cap.options_schema.properties?.pages && cap.options_schema.required?.includes('pages'))

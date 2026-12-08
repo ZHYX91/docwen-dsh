@@ -31,6 +31,8 @@ const messages: Record<UiIssueCode, [string, string]> = {
   linked_image_unavailable: ['A linked image could not be read. Check that it is available in this conversation or its workspace, then try again.',
     '有一张引用的图片无法读取。请确认图片在当前会话或工作区中可以打开，再重试。'],
   markdown_image_missing: ['Add the images linked from the Markdown file, then try again.', '请一并添加 Markdown 引用的图片，再重试。'],
+  markdown_image_ambiguous: ['Some image paths match the same filename. Add the Markdown file from the workspace with its image folders intact.',
+    '有几处图片引用对应同一个文件名。请保留图片原有的文件夹结构，再从工作区添加 Markdown 文件。'],
   pdf_split_invalid_pages: ['Choose pages that exist in the PDF and leave at least one page unselected. A one-page PDF cannot be split.',
     '请选择文件中实际存在的页码，并至少留出一页。只有一页的 PDF 无法拆分。'],
   pdf_split_shared_fields: ['This PDF has form fields shared across pages and cannot be split safely.',
