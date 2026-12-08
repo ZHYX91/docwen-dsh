@@ -136,7 +136,24 @@ export type DocumentSection = { markdown: string; draftMarkdown?: string } & (
   { title: string } | { label: 'entire' | 'introduction' | 'untitled' }
 )
 
+function sectionBody(markdown: string): string {
+  const opening = /^\uFEFF?---[ \t]*(?:\r\n|\n|\r)/u.exec(markdown)
+  if (!opening) return markdown
+  const afterOpening = markdown.slice(opening[0].length)
+  const closing = /^---[ \t]*(?:\r\n|\n|\r|$)/mu.exec(afterOpening)
+  if (!closing) return markdown
+
+  const keys = afterOpening.slice(0, closing.index).split(/\r\n|\n|\r/u)
+    .filter(line => !/^(?:[ \t]|#|$)/u.test(line))
+  const yamlKey = /^(?:[\p{L}\p{N}_][\p{L}\p{N} _-]*|"[^"]+"|'[^']+'):(?:[ \t]|$)/u
+  if (!keys.some(line => yamlKey.test(line)) ||
+      keys.some(line => !yamlKey.test(line) && !/^-[ \t]/u.test(line))) return markdown
+  return afterOpening.slice(closing.index + closing[0].length).replace(/^(?:[ \t]*(?:\r\n|\n|\r))+/u, '')
+}
+
 export function sections(markdown: string): DocumentSection[] {
+  markdown = sectionBody(markdown)
+  if (!markdown.trim()) return []
   const tree = fromMarkdown(markdown)
   const images = markdownImages(markdown, tree)
   let nextImage = 0

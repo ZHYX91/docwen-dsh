@@ -157,8 +157,34 @@ async function checkBrowser(host) {
     const attachmentDocument = strFromU8(attachedDocx['word/document.xml'])
     assert.match(attachmentDocument, /Attached note/u)
     assert.equal([...attachmentDocument.matchAll(/<w:drawing(?:\s|>)/gu)].length, 2)
-    assert.ok(Object.entries(attachedDocx).some(([name, bytes]) =>
-      name.startsWith('word/media/') && Buffer.from(bytes).equals(coverBytes)))
+    const media = Object.entries(attachedDocx).filter(([name]) => name.startsWith('word/media/'))
+    const imageCheck = await page.evaluate(async ({ source, media }) => {
+      async function decode(bytes) {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)]))
+        try {
+          const { width, height } = bitmap
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          const context = canvas.getContext('2d')
+          if (!context) throw new Error('The browser could not create a 2D canvas.')
+          context.drawImage(bitmap, 0, 0)
+          return { width, height, pixels: context.getImageData(0, 0, width, height).data }
+        } finally { bitmap.close() }
+      }
+      const expected = await decode(source)
+      const pictures = await Promise.all(media.map(async ([name, bytes]) => {
+        try {
+          const { width, height, pixels } = await decode(bytes)
+          const match = width === expected.width && height === expected.height &&
+            pixels.every((component, index) => component === expected.pixels[index])
+          return { name, width, height, match }
+        } catch (error) { return { name, error: String(error) } }
+      }))
+      return { source: { width: expected.width, height: expected.height }, pictures }
+    }, { source: Array.from(coverBytes), media: media.map(([name, bytes]) => [name, Array.from(bytes)]) })
+    assert.ok(imageCheck.pictures.some(image => image.match),
+      'No Word media matched the source preview dimensions and pixels. ' + JSON.stringify(imageCheck))
     const removeFile = fileProcessing.getByRole('button', { name: 'Remove', exact: true })
     while (await removeFile.count()) await removeFile.first().click()
 
@@ -401,6 +427,8 @@ async function checkBrowser(host) {
     const archive = await downloadZip(page, result.getByRole('link', { name: /Download all files/ }), 'imported-document.zip')
     const mdPath = Object.keys(archive).find(p => /\.md$/i.test(p))
     assert.ok(mdPath, 'Bundle is missing the Markdown')
+    assert.match(strFromU8(archive[mdPath]), /^\uFEFF?---[ \t]*\r?\n(?:aliases|别名):/u,
+      'The archive should retain the source YAML metadata')
     assertImportedImages(archive, mdPath)
     await capture(page, 'imported-document')
     console.log('Browser: DOCX import and ZIP download contain Markdown and both referenced images.')
@@ -411,9 +439,14 @@ async function checkBrowser(host) {
     await openPanel(page)
     await result.getByRole('button', { name: 'Open result' }).click()
     const sections = result.getByRole('combobox', { name: /^Section/ })
+    const preview = result.locator('pre')
+    await preview.waitFor()
+    const metadataKeys = /(?:^|\r?\n)(?:aliases|title|subtitle|别名|标题|副标题):/imu
+    assert.doesNotMatch(await preview.textContent(), metadataKeys, 'The first section preview must exclude YAML metadata')
+    assert.equal(await sections.getByRole('option', { name: 'Introduction', exact: true }).count(), 0,
+      'The metadata must not create an introduction for this document')
     const chosen = sections.locator('option').filter({ hasText: /Follow-up/i }).first()
     await sections.selectOption(await chosen.getAttribute('value'))
-    const preview = result.locator('pre')
     assert.match(await preview.textContent(), /second section/i)
     assert.doesNotMatch(await preview.textContent(), /historic reply/i)
     assert.doesNotMatch(await editor.innerText(), /second section/i)
@@ -449,6 +482,7 @@ async function checkBrowser(host) {
     await result.getByText('Added to the conversation draft.').waitFor()
     assert.match(await editor.innerText(), /historic reply/i)
     assert.doesNotMatch(await editor.innerText(), /!\[/u)
+    assert.doesNotMatch(await editor.innerText(), metadataKeys, 'The conversation draft must exclude YAML metadata')
     await capture(page, 'illustrated-section-draft')
     step = 'recovering a converted batch row after a lost response'
     const original = await readFile(host.docxPath)

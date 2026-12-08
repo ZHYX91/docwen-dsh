@@ -107,6 +107,34 @@ test('marks generated labels for localization and preserves identically named us
   ])
 })
 
+test('keeps leading YAML metadata out of sections without dropping body text or horizontal rules', () => {
+  const metadata = '---\naliases:\n  - Report\ntitle: Report\nsubtitle: \n---\n\n'
+  const chapter = '# Chapter\n\nBody.\n\n---\n\nMore.'
+  const whole = 'Only body text.\n\n![Figure](image.png)'
+  const introduction = 'Author introduction.\n\n'
+  assert.deepEqual(sections(metadata + chapter), [{ title: 'Chapter', markdown: chapter }])
+  assert.deepEqual(sections(metadata + introduction + chapter), [
+    { label: 'introduction', markdown: introduction },
+    { title: 'Chapter', markdown: chapter },
+  ])
+  assert.deepEqual(sections(metadata + whole), [{
+    label: 'entire', markdown: whole, draftMarkdown: 'Only body text.\n\nFigure',
+  }])
+  assert.deepEqual(sections('\uFEFF---\r\n别名:\r\n- Report\r\n标题: 报告\r\n---\r\n\r\n' + whole), sections(whole))
+  assert.deepEqual(sections(metadata), [])
+
+  for (const prefix of [
+    '---\n\n---\n\n',
+    '---\nhttps://example.test\n\n---\n\n',
+    '---\ntitle: This is ordinary text\n\nAn ordinary paragraph.\n\n---\n\n',
+    '---\ntitle: No closure.\n\n',
+    'Start of the body.\n\n' + metadata,
+  ]) {
+    const items = sections(prefix + chapter)
+    assert.equal(items.map(item => item.markdown).join(''), prefix + chapter)
+  }
+})
+
 test('keeps images in the section preview and adds only text and image descriptions to a draft', () => {
   const intro = 'Overview ![Main \\*diagram\\*](main.png)\n\n'
   const detail = '# Details\n\n![Photo][fig] then ![[images/page 1.png]] ![image omitted]()\n\n[fig]: image.png\n\n'
