@@ -284,7 +284,7 @@ test('oversized workspace files report the preview limit before reading bytes', 
   }
 })
 
-test('Harness workspace misses return a stable 404 from previews and processing', async () => {
+test('workspace misses distinguish a selected file from an automatically loaded image', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-missing-workspace-file-'))
   const { service, plannedInputNames } = harness(root, 'ok')
   const { routeHandler } = await import('../src/host.js')
@@ -312,6 +312,29 @@ test('Harness workspace misses return a stable 404 from previews and processing'
       assert.doesNotMatch(issue.error, /private\/workspace/)
     }
     assert.equal(stats, 2)
+    const markdown = Buffer.from('![Figure](figures/missing.png)')
+    const note = '/workspace/note.md'
+    const missingImage = '/workspace/figures/missing.png'
+    const probed: string[] = []
+    service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: '/workspace' })
+    service.ports.workspaceFiles.stat = async (_scope, file) => {
+      probed.push(file)
+      if (file === note) return { absolutePath: file, version: 'fixture', bytes: markdown.byteLength }
+      throw Object.assign(new Error('private missing image path'), { code: 'workspace-file/not-found' })
+    }
+    service.ports.workspaceFiles.readBytes = async (_scope, file) => {
+      assert.equal(file, note)
+      return { absolutePath: file, version: 'fixture', data: markdown, offset: 0, eof: true }
+    }
+    const missingReference = await dispatch(new Request(endpoint + 'run', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' },
+      body: JSON.stringify({ action: 'process', capabilityId: EXPORT, sources: [{ kind: 'workspace', path: 'note.md' }] }),
+    }))
+    assert.equal(missingReference.status, 422)
+    const imageIssue = await missingReference.json()
+    assert.equal(imageIssue.code, 'markdown_image_missing')
+    assert.doesNotMatch(imageIssue.error, /private missing image path/)
+    assert.deepEqual(probed, [note, missingImage])
     assert.deepEqual(plannedInputNames, [])
   } finally {
     await service.dispose()

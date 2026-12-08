@@ -59,7 +59,7 @@ import {
   type ManagedProcess,
 } from './machine.js'
 import { fileMedia } from './media.js'
-import { DocWenIssue, permissionDenied, type IssueCode } from './issues.js'
+import { DocWenIssue, documentIssue, permissionDenied, type IssueCode } from './issues.js'
 import { isRelativeWorkspacePath, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { ResultStore, sessionKey, uuid } from './result-store.js'
@@ -569,7 +569,15 @@ export class DocumentTasks {
           }
           if (!automatic) throw new DocWenIssue('markdown_image_missing')
           if (sources.length >= MAX_FILES_PER_TASK) throw new DocWenIssue('too_many_input_files')
-          image = await this.loadSource(scope, automatic, new Map(), [], signal, Math.min(MAX_DOCUMENT, MAX_RESULT - size))
+          try {
+            image = await this.loadSource(scope, automatic, new Map(), [], signal, Math.min(MAX_DOCUMENT, MAX_RESULT - size))
+          } catch (error) {
+            signal.throwIfAborted()
+            const issue = documentIssue(error)
+            if (issue.code === 'file_not_found') throw new DocWenIssue('markdown_image_missing')
+            if (issue.code === 'file_access_denied') throw new DocWenIssue('linked_image_unavailable')
+            throw error
+          }
           if (!IMAGE_MEDIA.has(image.media)) throw new DocWenIssue('linked_image_unavailable')
           size += image.bytes.byteLength
           sources.push(image)
