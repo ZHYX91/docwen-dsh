@@ -188,7 +188,7 @@ export async function checkOptionRefresh(host, page, { openPanel, capture, runFr
       await openMore(combined)
       await pickZero(combined).selectOption('1')
 
-      const combinedSubmit = combined.getByRole('button', { name: 'Export Word', exact: true })
+      const combinedSubmit = combined.getByRole('button', { name: 'Export combined Word document', exact: true })
       const replySubmit = dialog.getByRole('button', { name: 'Export Word', exact: true })
       omitFields = true
       await refresh()

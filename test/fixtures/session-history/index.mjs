@@ -14,6 +14,7 @@ export function apply(ctx) {
   const sessionId = process.env.DOCWEN_SMOKE_SESSION
   if (!sessionId) return
   let seeded = false
+  let draftSeeded = false
   let replyId
   // Exercise the installed tool executor at an open turn without a provider account.
   const stopToolProbe = ctx.connection.fetch.register({
@@ -68,7 +69,23 @@ export function apply(ctx) {
     path: '/api/docwen-smoke-seed',
     methods: ['POST'],
     requestBody: 'buffered',
-    async fetch() {
+    async fetch(request) {
+      const draftSessionId = new URL(request.url, 'http://localhost').searchParams.get('draftSessionId')
+      if (draftSessionId !== null) {
+        const draft = ctx.sessions.get(draftSessionId)
+        if (!seeded || draftSeeded || !draft || draftSessionId === sessionId)
+          return new Response(null, { status: 409 })
+        draftSeeded = true
+        // Reveal the conversation view in the host UI without creating an assistant action.
+        // Appending directly to the test log keeps the model and agent inbox out of this case.
+        draft.append('turn/start', { turn: 1 })
+        draft.append('user/message', {
+          id: randomUUID(), role: 'user', source: { kind: 'user' },
+          content: [{ type: 'text', text: 'Test session with no assistant replies.' }],
+        }, { surfaceOp: 'append' })
+        draft.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        return Response.json({ sessionId: draftSessionId })
+      }
       const session = ctx.sessions.get(sessionId)
       if (seeded || !session) return new Response(null, { status: 409 })
       seeded = true

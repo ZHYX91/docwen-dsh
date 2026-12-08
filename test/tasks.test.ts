@@ -258,6 +258,22 @@ test('connection classifies executable permissions and separates its deadline fr
   }
 })
 
+test('oversized workspace files report the preview limit before reading bytes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-preview-limit-'))
+  const { service } = harness(root, 'ok')
+  const signal = new AbortController().signal
+  const source = path.join(root, 'large.md')
+  try {
+    service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: root })
+    service.ports.workspaceFiles.stat = async () => ({ absolutePath: source, version: 'fixture', bytes: 3 * 1024 * 1024 })
+    service.ports.workspaceFiles.readBytes = async () => { throw new Error('Should respect the size before reading bytes') }
+    await assert.rejects(service.previewSource('s', { kind: 'workspace', path: 'large.md' }, signal), { code: 'preview_too_large' })
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a cancellation received before task registration rejects the later run for that conversation and ID', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-early-'))
   const { service } = harness(root, 'ok')

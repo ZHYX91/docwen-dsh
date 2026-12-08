@@ -126,6 +126,8 @@ test('workspace snapshot checks canonical containment before content and rejects
   }
   await assert.rejects(readWorkspaceFile(files, scope, '../outside', 1, signal))
   await assert.rejects(readWorkspaceFile({ ...files, stat: async () => ({ ...stat, absolutePath: '/outside' }) }, scope, 'link/child', 1, signal))
+  await assert.rejects(readWorkspaceFile({ ...files, stat: async () => ({ ...stat, bytes: 2 }) }, scope, 'good', 1, signal),
+    { code: 'input_too_large' })
   assert.equal(reads, 0)
   const [byte] = await readWorkspaceFile(files, scope, 'good', 1, signal)
   assert.equal(byte, 0)

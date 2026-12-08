@@ -72,7 +72,7 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
       <legend>{t('Word export', '导出 Word')}</legend>
       <OperationOptions schema={cap.options_schema} options={options} setOptions={setOptions} catalog={catalog} t={t} availability={availability}
         drafts={drafts} setDrafts={drafts => binding.updateExportOptionDrafts(scope, drafts)}/>
-      <button type="submit" disabled={blocked}>{replies.length > 1 ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
+      <button type="submit" disabled={blocked}>{scope === 'combined' ? t('Export combined Word document','合编并导出 Word') : t('Export Word','导出 Word')}</button>
     </fieldset>
   </form>
 }

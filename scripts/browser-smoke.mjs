@@ -288,7 +288,7 @@ async function checkBrowser(host) {
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await openPanel(page)
     const combinedForm = page.getByRole('group', { name: 'Selected replies', exact: true })
-    const combinedResultId = await runFromButton(page, host.sessionId, combinedForm.getByRole('button', { name: 'Export Word', exact: true }))
+    const combinedResultId = await runFromButton(page, host.sessionId, combinedForm.getByRole('button', { name: 'Export combined Word document', exact: true }))
     await replyForCombined.click()
     await dialog.getByRole('button', { name: 'Export Word', exact: true }).waitFor()
     assert.equal(await dialog.locator('a[download][href*="resultId=' + combinedResultId + '"]').count(), 0,
@@ -447,7 +447,7 @@ async function checkBrowser(host) {
       await replyDialog.getByRole('checkbox', { name: 'Include in combined export in the DocWen panel' }).check()
       await replyDialog.getByRole('button', { name: 'Close', exact: true }).click()
       const combined = page.getByRole('group', { name: 'Selected replies', exact: true })
-      assert.equal(await combined.getByRole('button', { name: 'Export Word', exact: true }).isDisabled(), true)
+      assert.equal(await combined.getByRole('button', { name: 'Export combined Word document', exact: true }).isDisabled(), true)
       await combined.getByRole('button', { name: 'Remove', exact: true }).click()
       await capture(page, 'batch-partial-failure')
       await page.getByRole('button', { name: 'Check and retry unfinished items', exact: true }).click()
@@ -502,13 +502,39 @@ async function checkBrowser(host) {
     step = 'preserving unavailable options after catalog refresh'
     optionRefresh = await checkOptionRefresh(host, page, { openPanel, capture, runFromButton })
     console.log('Browser: removed/restored templates, explicit default recovery and stale schema selections passed.')
+    step = 'opening a Host session with no assistant replies'
+    const { sessionId: blankSessionId } = await host.rpc('session/create', { request: { cwd: host.workspace } })
+    assert.notEqual(blankSessionId, host.sessionId)
+    const seed = await host.request('/api/docwen-smoke-seed?' + new URLSearchParams({ draftSessionId: blankSessionId }), { method: 'POST' })
+    assert.ok(seed.ok, 'The Host must commit the user-only fixture before opening the panel')
+    assert.equal((await seed.json()).sessionId, blankSessionId)
+    const blankHistory = await host.rpc('session/events', {
+      request: { address: { kind: 'session', sessionId: blankSessionId }, maxMessages: 40 },
+    })
+    assert.equal(blankHistory.hasMore, false)
+    assert.equal(blankHistory.records.filter(({ event }) => event.type === 'user/message').length, 1)
+    assert.ok(blankHistory.records.some(({ event }) => event.type === 'turn/end' && event.data.reason.kind === 'completed'))
+    assert.ok(blankHistory.records.every(({ event }) => event.type !== 'assistant/message'))
+
+    // Materialized sessions with no committed messages still render a Hero without
+    // a chat view or panel. Load the committed user-only session from the real sidebar.
+    await page.reload()
+    const draftRow = page.locator('[data-row-key="session:' + blankSessionId + '"]')
+    const foldedGroup = page.locator('[data-row-key^="workspace:"][aria-expanded="false"]').first()
+    await draftRow.or(foldedGroup).first().waitFor()
+    if (!await draftRow.isVisible() && await foldedGroup.isVisible()) await foldedGroup.click()
+    await draftRow.click()
+    await page.getByText('Test session with no assistant replies.', { exact: true }).waitFor()
+    assert.equal(await action.count(), 0, 'The loaded session must not retain a reply action')
+
     step = 'retaining a local upload and unfinished options before the first reply'
-    await page.getByRole('button', { name: 'New session', exact: true }).first().click()
-    await action.waitFor({ state: 'detached' })
     await openPanel(page)
     const blankPanel = page.locator('[data-docwen-panel]')
     await Promise.all([
-      page.waitForRequest(request => new URL(request.url()).searchParams.get('action') === 'attachments'),
+      page.waitForRequest(request => {
+        const query = new URL(request.url()).searchParams
+        return query.get('sessionId') === blankSessionId && query.get('action') === 'attachments'
+      }),
       blankPanel.getByRole('button', { name: 'Refresh attachments', exact: true }).click(),
     ])
     const draftFilename = 'unfinished-before-reply.md'
@@ -535,7 +561,7 @@ async function checkBrowser(host) {
     await retainedFile.getByRole('button', { name: 'Preview', exact: true }).click()
     await retainedFile.locator('pre').filter({ hasText: draftText }).waitFor()
     assert.equal(await retainedFile.locator('pre').innerText(), draftText)
-    console.log('Browser: the empty conversation kept its exact local file and draft options through unmounting and GC.')
+    console.log('Browser: the session without assistant replies kept its exact local file and draft options through unmounting and GC.')
   } catch (error) {
     if (page) await capture(page, 'failure').catch(() => {})
     const alerts = page ? await page.locator('[role=alert]:visible').allTextContents().catch(() => []) : []

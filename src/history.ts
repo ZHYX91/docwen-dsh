@@ -49,17 +49,19 @@ export async function readWorkspaceFile(
   const stat = await files.stat(scope, candidate, signal)
   const canonical = workspacePath(scope, stat.absolutePath)
   if (!pathApi(scope.workspaceRoot).isAbsolute(stat.absolutePath) || !stat.version ||
-      (stat.bytes !== undefined && (!Number.isSafeInteger(stat.bytes) || stat.bytes < 0 || stat.bytes > limit))) {
-    throw new Error('The workspace file is too large or its identity is unavailable.')
+      (stat.bytes !== undefined && (!Number.isSafeInteger(stat.bytes) || stat.bytes < 0))) {
+    throw new Error('The workspace file identity is unavailable.')
   }
+  if (stat.bytes !== undefined && stat.bytes > limit) throw new DocWenIssue('input_too_large')
   signal.throwIfAborted()
   const read = await files.readBytes(scope, canonical, {}, signal)
   signal.throwIfAborted()
   if (read.absolutePath !== stat.absolutePath || read.version !== stat.version || read.offset !== 0 || !read.eof ||
-      read.data.byteLength > limit || (stat.bytes !== undefined && stat.bytes !== read.data.byteLength) ||
+      (stat.bytes !== undefined && stat.bytes !== read.data.byteLength) ||
       (read.bytes !== undefined && read.bytes !== read.data.byteLength)) {
     throw new Error('The workspace file changed or could not be read completely.')
   }
+  if (read.data.byteLength > limit) throw new DocWenIssue('input_too_large')
   return read.data
 }
 

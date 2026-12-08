@@ -380,8 +380,8 @@ export class DocumentTasks {
       bytes = await readWorkspaceFile(this.ports.workspaceFiles, scope, locator, limit, signal)
     } else if (desc.kind === 'upload') {
       const file = uploads.get(text(desc.field))
-      if (!file || file.size > limit)
-        throw new Error('The selected upload is missing or exceeds the file size limit.')
+      if (!file) throw new DocWenIssue('file_not_found')
+      if (file.size > limit) throw new DocWenIssue('input_too_large')
       name = portablePath(file.name)
       if (name.includes('/')) throw new Error('An uploaded filename must be a basename.')
       media = mediaFor(name)
@@ -437,7 +437,12 @@ export class DocumentTasks {
     if (!['workspace', 'attachment'].includes(String(desc.kind))) throw new Error('Invalid preview source.')
     const scope = await this.scope(id, signal)
     const items = desc.kind === 'attachment' ? visibleAttachments(await this.events(id)) : []
-    return this.loadSource(scope, desc, new Map(), items, signal, MAX_PREVIEW)
+    try {
+      return await this.loadSource(scope, desc, new Map(), items, signal, MAX_PREVIEW)
+    } catch (error) {
+      if (error instanceof DocWenIssue && error.code === 'input_too_large') throw new DocWenIssue('preview_too_large')
+      throw error
+    }
   }
 
   private async replySources(id: string, scope: Scope, ids: unknown, signal: AbortSignal) {
