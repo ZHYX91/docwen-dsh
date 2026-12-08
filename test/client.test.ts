@@ -72,7 +72,7 @@ test('retry sends only failed rows, keeps successful files and preserves chronol
   const binding = new SessionBinding('session')
   await binding.submit([exportJob('one'),exportJob('two')])
   assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['failed','done'])
-  await binding.submit(binding.snapshot().jobs,true)
+  await binding.retry()
   assert.deepEqual(calls.map(c=>c.label),['one','two','one'])
   assert.equal(calls[0].taskId, calls[2].taskId)
   assert.notEqual(calls[0].taskId, calls[1].taskId)
@@ -100,8 +100,12 @@ test('lost replies recover only the owning result and do not redispatch complete
   await binding.submit([exportJob('a'),exportJob('b')])
   assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['uncertain','done'])
   assert.equal(binding.snapshot().jobs[0].taskId, posts[0])
+  await binding.submit([exportJob('a')])
+  await binding.submit(jobsFor(capability('convert.pdf',[pdf]),[item('file.pdf')],{}))
+  assert.equal(posts.length, 2, 'Neither the same reply nor a new file may replace the unconfirmed queue')
+  assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['uncertain','done'])
   available = true
-  await binding.submit(binding.snapshot().jobs,true)
+  await binding.retry(posts[0])
   assert.equal(posts.length, 2)
   assert.equal(checks, 2)
   assert.deepEqual(binding.snapshot().jobs.map(j=>[j.status,j.resultId]),posts.map(id=>['done',id]))
@@ -110,6 +114,57 @@ test('lost replies recover only the owning result and do not redispatch complete
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2], posts[0])
 })
+test('a lost export and unavailable readback keep the exact attempt until it is checked or retried', async t => {
+  const posts: string[] = []
+  const checking = delayed<void>()
+  const interruptedRead = delayed<Response>()
+  let resultReads = 0
+  t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+    const query = new URL(address, 'http://test').searchParams
+    switch (query.get('action')) {
+      case 'result': {
+        if (query.get('resultId') !== posts[0]) return Response.json({}, { status: 404 })
+        resultReads++
+        if (resultReads === 1) return Response.json({}, { status: 503 })
+        if (resultReads === 2) {
+          checking.resolve()
+          return interruptedRead.promise
+        }
+        return Response.json({}, { status: 404 })
+      }
+      case 'cancel': return Response.json({ ok: false })
+      case 'list': return Response.json({ results: [] })
+      case 'run': {
+        const taskId = query.get('taskId')!
+        posts.push(taskId)
+        if (posts.length === 1) throw new TypeError('The export response was lost')
+        if (posts.length === 2) return Response.json({}, { status: 422 })
+        assert.deepEqual(JSON.parse(String(init.body)).messageIds, ['earlier-reply'])
+        return Response.json(result(taskId))
+      }
+      default: throw new Error('Unexpected request')
+    }
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('earlier-reply'), exportJob('failed-reply')])
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'failed'])
+
+  const firstCheck = binding.retry(posts[0])
+  await checking.promise
+  await binding.cancel()
+  interruptedRead.resolve(Response.json({}, { status: 503 }))
+  await firstCheck
+  await binding.submit([exportJob('new-reply')])
+  assert.equal(posts.length, 2)
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'failed'])
+
+  await binding.retry(posts[0])
+  assert.equal(resultReads, 3)
+  assert.equal(posts.length, 3)
+  assert.equal(posts[2], posts[0], 'Retriable work uses the original attempt ID')
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'failed'])
+})
+
 test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
   const replies = [
     ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],

@@ -27,6 +27,7 @@ function mount(saved = result) {
     async list() { return { results: [saved] } },
     async catalog() { return { capabilities: [], templates: [], numberingSchemes: [], optimizations: [] } },
     async run(...input) { calls.push(input); return saved },
+    async active(sessionId) { return sessionId === 'active' ? { id: 'task-1', progress: 43 } : null },
     cancel() { return true },
     async delivery() { return [{ path: '/private/task/result/Report.docx' }] },
   }
@@ -85,6 +86,17 @@ test('reports skipped proofreading on both entry points without exposing unknown
     assert.match(output, /"code":"proofread_skipped"/u)
     assert.doesNotMatch(output, /private/u)
   }
+})
+
+test('command and model can look up a task ID for cancellation only in their own conversation', async () => {
+  const { command, tool } = mount()
+  const agent = { session: session('active') }
+  const output = await command.handler({ agent, signal, attachments: [], rawInput: ' status' })
+  assert.deepEqual(JSON.parse(output.text), { active: { id: 'task-1', progress: 43 } })
+  assert.deepEqual(await tool.execute({ action: 'status' }, { agent, signal, callId: 'status' }),
+    { active: { id: 'task-1', progress: 43 } })
+  assert.deepEqual(await tool.execute({ action: 'status' }, { agent: { session: session('other') }, signal, callId: 'status' }),
+    { active: null })
 })
 
 test('model arguments cannot choose another session, supply host references, or name files outside the workspace', async () => {

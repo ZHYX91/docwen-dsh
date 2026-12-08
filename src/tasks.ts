@@ -312,11 +312,12 @@ export class DocumentTasks {
     if (this.running.size + this.awaitingExit.size >= 4)
       throw new Busy('DocWen is busy. Try again after another task finishes.')
     const control = new AbortController()
+    const deadline = AbortSignal.timeout(5 * 60_000)
     const signal = AbortSignal.any([
       caller,
       this.closing.signal,
       control.signal,
-      AbortSignal.timeout(5 * 60_000),
+      deadline,
     ])
     const done = this.scope(id, signal).then(async (scope) => {
       if (await this.store.exists(id, taskId))
@@ -338,6 +339,10 @@ export class DocumentTasks {
     this.running.set(id, { id: taskId, progress: 0, control, done })
     try {
       return await done
+    } catch (error) {
+      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
+        throw new DocWenIssue('task_timeout')
+      throw error
     } finally {
       this.running.delete(id)
     }

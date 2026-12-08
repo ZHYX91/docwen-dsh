@@ -20,6 +20,7 @@ const messages = {
   unsupported_operation: 'The installed DocWen cannot run this operation with these settings.',
   session_unavailable: 'The conversation is no longer available. Reopen it and try again.',
   request_cancelled: 'The document request was cancelled.',
+  task_timeout: 'The document task took more than five minutes. Try a smaller file or batch.',
   operation_failed: 'DocWen could not complete the operation.',
 } as const
 
@@ -54,5 +55,5 @@ export const issueStatus: Record<IssueCode, number> = {
   task_busy: 409, result_already_saved: 409, process_exit_unconfirmed: 409, result_unconfirmed: 409,
   input_too_large: 413, file_not_found: 404, file_access_denied: 403,
   invalid_request: 400, unsupported_operation: 422, session_unavailable: 404, linked_image_unavailable: 422, markdown_image_missing: 422,
-  request_cancelled: 499, operation_failed: 422,
+  request_cancelled: 499, task_timeout: 504, operation_failed: 422,
 }

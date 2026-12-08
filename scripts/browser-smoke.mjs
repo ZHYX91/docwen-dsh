@@ -237,7 +237,41 @@ async function checkBrowser(host) {
     await showMoreOptions(dialog)
     await dialog.getByLabel('Template', { exact: true }).selectOption({ index: 1 })
     await capture(page, 'export-source-and-template')
-    const exportId = await runFromButton(page, host.sessionId, dialog.getByRole('button', { name: 'Export Word', exact: true }))
+    const exportButton = dialog.getByRole('button', { name: 'Export Word', exact: true })
+    const exportPosts = []
+    let exportReads = 0
+    const exportRecoveryRoute = url => url.pathname === '/api/docwen-dsh' && url.searchParams.get('sessionId') === host.sessionId
+    const dropExportResponse = async route => {
+      const request = route.request()
+      const query = new URL(request.url()).searchParams
+      if (isRun(request, host.sessionId)) {
+        exportPosts.push(query.get('taskId'))
+        if (exportPosts.length !== 1) return route.fulfill({ status: 422, json: { code: 'invalid_request' } })
+        const response = await route.fetch({ timeout: CORE_RESPONSE_TIMEOUT })
+        assert.ok(response.ok(), 'Real Core must save the reply before its browser response is dropped')
+        assert.equal((await response.json()).id, exportPosts[0])
+        return route.abort('failed')
+      }
+      if (query.get('action') === 'result' && query.get('resultId') === exportPosts[0]) {
+        exportReads++
+        if (exportReads === 1) return route.fulfill({ status: 503, json: { error: 'Unavailable during the test' } })
+      }
+      return route.continue()
+    }
+    await page.route(exportRecoveryRoute, dropExportResponse)
+    let exportId
+    try {
+      await exportButton.click()
+      const recover = dialog.getByRole('button', { name: 'Check and retry this task', exact: true })
+      await recover.waitFor({ timeout: CORE_RESPONSE_TIMEOUT + 6_000 })
+      assert.equal(await exportButton.isDisabled(), true, 'Ordinary export cannot replace the unconfirmed attempt')
+      await recover.click()
+      exportId = exportPosts[0]
+      await dialog.locator('[role=status] a[download][href*="resultId=' + exportId + '"]').waitFor()
+      assert.ok(await exportButton.isEnabled())
+      assert.equal(exportPosts.length, 1, 'Checking the saved reply must not post a second export')
+      assert.equal(exportReads, 2)
+    } finally { await page.unroute(exportRecoveryRoute, dropExportResponse) }
     const exported = dialog.locator('[role=status] a[download][href*="resultId=' + exportId + '"]').filter({ hasText: /\.docx$/i })
     const docx = await downloadZip(page, exported, 'historical-reply.docx')
     assert.equal(Object.keys(docx).filter(p => p.startsWith('word/media/')).length, 2)
@@ -390,6 +424,15 @@ async function checkBrowser(host) {
         response => response.request() === second, { timeout: CORE_RESPONSE_TIMEOUT })
       assert.ok(response.ok(), 'The other batch row must receive its result')
       await normal.getByText(/Completed/).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Run batch', exact: true }).isDisabled(), true)
+      const replyAction = page.getByRole('button', { name: 'Export Word…', exact: true })
+      const replyDialog = page.getByRole('dialog', { name: 'Export reply to Word' })
+      await replyAction.click()
+      await replyDialog.getByRole('checkbox', { name: 'Include in combined export in the DocWen panel' }).check()
+      await replyDialog.getByRole('button', { name: 'Close', exact: true }).click()
+      const combined = page.getByRole('group', { name: 'Selected replies', exact: true })
+      assert.equal(await combined.getByRole('button', { name: 'Export Word', exact: true }).isDisabled(), true)
+      await combined.getByRole('button', { name: 'Remove', exact: true }).click()
       await capture(page, 'batch-partial-failure')
       await page.getByRole('button', { name: 'Check and retry unfinished items', exact: true }).click()
       await lost.getByText(/Completed/).waitFor()

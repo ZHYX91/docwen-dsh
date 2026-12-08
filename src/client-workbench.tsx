@@ -4,7 +4,7 @@ import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { api, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, jobsFor, LAYOUT_MERGE, resultItem, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
-import type { SessionBinding } from './client-session.js'
+import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
 
 const raster = new Set(['image/png', 'image/gif', 'image/jpeg', 'image/webp', 'image/bmp'])
@@ -56,14 +56,15 @@ export function FilePreview({ sessionId, item, t }: { sessionId: string; item: I
 export function Workbench({ binding, catalog, attachments, results, busy, selectingSection, t }: {
   binding: SessionBinding; catalog: Catalog; attachments: Attachment[]; results: Result[]; busy: boolean; selectingSection: boolean; t: Text
 }) {
-  const { items, path, selected, options, optionDrafts, preview } = useSyncExternalStore(binding.subscribe, binding.snapshot).workbench
+  const state = useSyncExternalStore(binding.subscribe, binding.snapshot)
+  const { items, path, selected, options, optionDrafts, preview } = state.workbench
   const setPath = (path: string) => binding.updateWorkbench({ path })
   const setOptions = (options: Options) => binding.updateWorkbench({ options })
   const choices = catalog.capabilities.filter(cap => compatible(cap, items))
   const operation = choices.find(c => c.capability_id === selected)
   const availability = operation && checkOptionAvailability(operation.options_schema, options, optionDrafts)
   const jobs = operation ? jobsFor(operation, items, options) : []
-  const canRun = jobs.length > 0 && availability?.unavailable.length === 0
+  const canRun = jobs.length > 0 && availability?.unavailable.length === 0 && !hasUnconfirmedJobs(state.jobs)
   const layout = items.some(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument'].includes(i.media))
     && items.length >= 2 && items.every(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument', 'application/pdf'].includes(i.media))
   const pdfMerge = catalog.capabilities.some(c => c.capability_id !== LAYOUT_MERGE && available(c) &&

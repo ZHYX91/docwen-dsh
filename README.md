@@ -40,7 +40,7 @@ To combine replies, open **Export Word…** for each reply and select **Include 
 - **Convert or process files.** Select **Convert or process files**. Add local files, files from the current project, conversation attachments or a previous result. Choose an operation offered for the files you selected. Open **More options** when you need to change the defaults.
 - **Saved results.** Download an individual result or select **Download all files (ZIP)** while a result is open. For Markdown with images, download the ZIP and extract it to keep the text and images together.
 
-For one-file operations, selecting several files runs them in a batch. Completed files remain available if another file fails. Select **Retry failed items** to try those files again. If the result is uncertain, check **Saved results** before retrying. For a merge, arrange the inputs in the order you want them in the result.
+For one-file operations, selecting several files runs them in a batch. Completed files remain available if another file fails. Select **Retry failed items** to try those files again. If DocWen cannot confirm a result, select **Check and retry unfinished items** in the panel or **Check and retry this task** in the export window before starting another task. DocWen looks for the original result and uses the same task if it needs to retry. For a merge, arrange the inputs in the order you want them in the result.
 
 The available operations depend on your DocWen installation. They can include Word and spreadsheet conversion, proofreading, text recognition, and merging or splitting PDFs. Mixing PDF, OFD and XPS requires support for those inputs. The panel shows the operations that fit the files you chose.
 
@@ -55,6 +55,8 @@ After restarting the browser, select local files again. Closing a live session o
 ## Commands and model tools
 
 The Harness command `/docwen` runs directly. Try `/docwen help`, `/docwen capabilities`, `/docwen results` or `/docwen export MESSAGE_ID`. To check a Word document from a command, attach the file to `/docwen process validate.docx`. The `docwen` model tool can list operations, run a selected task and refer to previous results. Files delivered during a model turn are also available under **Saved results**.
+
+To stop a task from a command, use `/docwen status` in the same conversation to find its ID, then run `/docwen cancel TASK_ID`.
 
 For an ordered merge with explicit input files:
 

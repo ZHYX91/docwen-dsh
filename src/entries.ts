@@ -12,6 +12,7 @@ export interface EntryApi {
   list(sessionId: string, signal: AbortSignal, before?: string): Promise<ResultPage>
   catalog(sessionId: string, signal: AbortSignal): Promise<MachineCatalog>
   run(sessionId: string, intent: EntryIntent, signal: AbortSignal, admitted?: readonly AdmittedAttachment[]): Promise<Result>
+  active(sessionId: string): Promise<{ id: string; progress?: number; phase?: 'awaiting_exit' } | null>
   cancel(sessionId: string, taskId: string): boolean
   delivery?(sessionId: string, resultId: string, signal: AbortSignal): Promise<DeliveredFile[]>
 }
@@ -49,10 +50,11 @@ export interface EntryHost {
 const help = [
   '/docwen capabilities [capability-id] — discover operations, options and templates',
   '/docwen results [cursor] — list saved results in this conversation',
+  '/docwen status — get the active document task and its ID',
   '/docwen export <message-id> [more IDs] — export completed replies in order',
   '/docwen process <capability-id> — process the files attached to this command in order',
   '/docwen run <JSON> — specify export or process options and ordered sources',
-  '/docwen cancel <task-id> — cancel an active operation',
+  '/docwen cancel <task-id> — cancel the task identified by status',
 ].join('\n')
 
 function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Json {
@@ -63,6 +65,7 @@ function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Jso
   if ((!verb || verb === 'help') && !words.length) return { action: verb || 'help' }
   if (verb === 'results' && words.length <= 1) return { action: verb, before: words[0] }
   if (verb === 'capabilities' && words.length <= 1) return { action: verb, ...(words[0] ? { capabilityId: words[0] } : {}) }
+  if (verb === 'status' && !words.length) return { action: verb }
   if (verb === 'cancel' && words.length === 1) return { action: verb, taskId: words[0] }
   if (verb === 'export') return { action: verb, messageIds: words }
   if (verb === 'process' && words.length === 1 && attached.length) {
@@ -104,9 +107,10 @@ function catalogView(catalog: MachineCatalog, capabilityId?: string): Json {
 
 const parameters = {
   type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: { type: 'string', enum: ['capabilities', 'results', 'export', 'process', 'cancel'] },
+    action: { type: 'string', enum: ['capabilities', 'results', 'status', 'export', 'process', 'cancel'] },
     capabilityId: { type: 'string', description: 'Use an ID advertised by capabilities. Optional to describe one capability.' },
-    taskId: { type: 'string' }, before: { type: 'string', description: 'Next cursor from a previous results listing.' },
+    taskId: { type: 'string', description: 'Active task ID returned by status.' },
+    before: { type: 'string', description: 'Next cursor from a previous results listing.' },
     messageIds: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'string' }, description: 'Completed historical reply IDs, in requested order.' },
     sources: { type: 'array', minItems: 1, maxItems: MAX_FILES_PER_TASK, items: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
       kind: { type: 'string', enum: ['workspace', 'attachment', 'result'] }, path: { type: 'string', description: 'Requested workspace-relative file.' },
@@ -131,6 +135,12 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
       const requested = args.capabilityId === undefined ? undefined : id(args.capabilityId)
       return { value: catalogView(await api.catalog(session.id, signal), requested) }
     }
+    if (args.action === 'status') {
+      keys(args, ['action'])
+      const active = await api.active(session.id)
+      signal.throwIfAborted()
+      return { value: { active } }
+    }
     if (args.action === 'cancel') {
       keys(args, ['action', 'taskId'])
       return { value: { cancellationRequested: api.cancel(session.id, id(args.taskId)) } }
@@ -141,7 +151,7 @@ export function registerEntries(ctx: EntryHost, api: EntryApi): void {
 
   ctx.inject(['commands'], scope => scope.commands?.register({
     name: 'docwen', description: 'Process documents in this conversation without a model call.',
-    input: { hint: 'help, capabilities, results, export, process, run or cancel', attachments: true }, recordInput: false,
+    input: { hint: 'help, capabilities, results, status, export, process, run or cancel', attachments: true }, recordInput: false,
     async handler({ agent, rawInput, attachments, signal }) {
       try {
         const args = commandInput(rawInput, attachments)

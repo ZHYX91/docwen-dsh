@@ -3,7 +3,7 @@ import type { DocumentSection, Result, ResultFile } from './documents.js'
 import { api, available, EXPORT, json, resultItem, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { closedResult, SessionBinding } from './client-session.js'
+import { closedResult, hasUnconfirmedJobs, SessionBinding } from './client-session.js'
 import { FilePreview, Workbench } from './client-workbench.js'
 import { ClientStyles } from './client-styles.js'
 
@@ -60,7 +60,7 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
   const drafts = state.exportOptionDrafts[scope] ?? {}
   if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前 DocWen 未提供 Markdown 转 Word。')}</p>
   const availability = checkOptionAvailability(cap.options_schema, options, drafts)
-  const blocked = availability.unavailable.length > 0 || !replies.length
+  const blocked = availability.unavailable.length > 0 || !replies.length || hasUnconfirmedJobs(state.jobs)
   return <form onSubmit={e => {
     e.preventDefault()
     if (blocked) return
@@ -133,20 +133,29 @@ function ReplyExport({ binding, messageId, t }: { binding: SessionBinding; messa
   </>
 }
 
+function unconfirmedTaskMessage(t: Text) {
+  return t('Check the result of the earlier task before starting another task in this conversation.',
+    '请先核对上一项任务的结果，再在当前会话开始新任务。')
+}
 function ExportAction({ binding, locale, messageId }: Scope & { messageId: string }) {
   const t = useText(locale)
   const state = useBinding(binding)
   const [open, setOpen] = useState(false)
+  const [checkedTaskId, setCheckedTaskId] = useState<string>()
   const dialog = useRef<HTMLDialogElement>(null)
   const dialogTitle = useId()
   useEffect(() => {
     if (open) void binding.refreshCatalog()
   }, [binding, open])
-  const job = state.jobs.find(j => j.intent.action === 'export' && j.intent.messageIds.includes(messageId))
+  const checkedTask = checkedTaskId ? state.jobs.find(job => job.taskId === checkedTaskId) : undefined
+  const job = checkedTask ?? state.jobs.find(job => job.intent.action === 'export' && job.intent.messageIds.includes(messageId))
+  const unconfirmed = state.jobs.filter(job => job.status === 'uncertain')
+  const canRetry = !state.running && !state.active && state.connection.status === 'ready'
   const result = job?.resultId ? state.results.find(r => r.id === job.resultId) : undefined
   const primary = result?.files.find(f => f.id === result.primary)
   return <div>
     <button type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => {
+      setCheckedTaskId(undefined)
       dialog.current?.showModal()
       setOpen(true)
     }}>{t('Export Word…','导出 Word…')}</button>
@@ -163,7 +172,17 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
         {state.connection.status !== 'ready' && <ConnectionNotice connection={state.connection}
           retry={() => void binding.refreshCatalog(true)} t={t}/>}
         {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
-        {job && <p role="status">{statusText(job, t)} {job.error && issueMessage(job.error, t)} {primary && result && <Download binding={binding} result={result} file={primary}/>}
+        {unconfirmed.length > 0 && <div>
+          <p role="status">{unconfirmedTaskMessage(t)}</p>
+          <ul>{unconfirmed.map(task => <li key={task.taskId}>{task.label}{' '}
+            <button type="button" disabled={!canRetry || !task.taskId} onClick={() => {
+              if (!task.taskId) return
+              setCheckedTaskId(task.taskId)
+              void binding.retry(task.taskId)
+            }}>{t('Check and retry this task','核对并重试此任务')}</button>
+          </li>)}</ul>
+        </div>}
+        {job && <p role="status">{checkedTask && <>{checkedTask.label} · </>}{statusText(job, t)} {job.error && issueMessage(job.error, t)} {primary && result && <Download binding={binding} result={result} file={primary}/>}
           {job.status === 'running' && <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button>}
         </p>}
       </>}
@@ -257,6 +276,7 @@ function Panel({ binding, locale, inputActions }: View) {
   const savedResults = useRef<HTMLHeadingElement>(null)
   const [selectingSection, setSelectingSection] = useState(false)
   const isReady = state.connection.status === 'ready'
+  const unconfirmed = hasUnconfirmedJobs(state.jobs)
   const showWorkbench = !!state.catalog && state.connection.status !== 'failed'
   const hasDocument = state.results.some(result => result.files.some(file => file.id === result.primary && file.media === 'text/markdown'))
   useEffect(() => {
@@ -292,6 +312,11 @@ function Panel({ binding, locale, inputActions }: View) {
         void binding.refreshCatalog(true); void binding.refreshResults(); void binding.refreshAttachments(AbortSignal.timeout(15000))
       }}>{t('Refresh', '刷新')}</button>}
     </div>
+    {unconfirmed && <p role="status">{unconfirmedTaskMessage(t)}{' '}
+      <button type="button" disabled={busy || !isReady} onClick={() => void binding.retry()}>
+        {t('Check and retry unfinished items','核对并重试未完成项')}
+      </button>
+    </p>}
     {state.replies.length > 0 && <fieldset><legend>{t('Selected replies','待合编回复')}</legend>
       <ol>{state.replies.map((r,i) => <li key={r.id}>{r.label}{' '}
         <button type="button" disabled={!i} onClick={() => binding.moveReply(i,-1)}>{t('Up','上移')}</button>{' '}
@@ -309,9 +334,8 @@ function Panel({ binding, locale, inputActions }: View) {
       : <p role="status">{t('Processing…','正在处理…')} <progress value={percent} max={100}/>{' '}
         <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button></p>)}
     {state.jobs.length > 0 && <div><ul>{state.jobs.map((job,i) => <li key={i}>{job.label} · {statusText(job,t)} {job.error && issueMessage(job.error, t)}</li>)}</ul>
-      {state.jobs.some(j => j.status === 'failed' || j.status === 'uncertain') && <button type="button" disabled={busy || !isReady}
-        onClick={() => void binding.submit(state.jobs,true)}>{state.jobs.some(j => j.status === 'uncertain') ? t('Check and retry unfinished items','核对并重试未完成项')
-          : t('Retry failed items','重试失败项')}</button>}</div>}
+      {!unconfirmed && state.jobs.some(job => job.status === 'failed') && <button type="button" disabled={busy || !isReady}
+        onClick={() => void binding.retry()}>{t('Retry failed items','重试失败项')}</button>}</div>}
     <h4 ref={savedResults} tabIndex={-1} data-docwen-results="">{t('Saved results','已保存的结果')}</h4>
     {selectingSection && hasDocument && <p>{t('Open a Markdown result, then choose the section to add to your draft.',
       '打开一份 Markdown 结果，选择要加入草稿的章节。')}</p>}

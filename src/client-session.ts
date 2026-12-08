@@ -56,6 +56,10 @@ function initialState(): State {
     workbench: { items: [], path: '', selected: '', options: {}, optionDrafts: {}, preview: '' },
     resultViews: {}, exportOptions: {}, exportOptionDrafts: {} }
 }
+export function hasUnconfirmedJobs(jobs: Job[]) {
+  return jobs.some(job => job.status === 'uncertain')
+}
+
 function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job {
   // Retrying only needs input bytes for failed rows. Finished rows keep their display metadata.
   const intent = job.intent.action === 'process' ? { ...job.intent, inputs: [] } : job.intent
@@ -218,16 +222,26 @@ export class SessionBinding {
     this.revision++
     this.set({ results: [result, ...this.state.results.filter(r => r.id !== result.id)] })
   }
-  submit = async (jobs: Job[], retry = false) => {
+  submit = async (jobs: Job[]) => {
+    if (hasUnconfirmedJobs(this.state.jobs)) return
+    await this.runJobs(jobs)
+  }
+  retry = (taskId?: string) => this.runJobs(this.state.jobs, true, taskId)
+  private async runJobs(jobs: Job[], retry = false, retryId?: string) {
     if (this.disposed || this.state.running || this.state.active || !jobs.length) return
-    const queue = retry ? jobs.map(j => (j.status === 'failed' || j.status === 'uncertain') ? { ...j, status: 'queued' as const, error: undefined } : j) : [...jobs]
+    const queue = retry ? jobs.map(job =>
+      (retryId === undefined || retryId === job.taskId) && (job.status === 'failed' || job.status === 'uncertain')
+        ? { ...job, status: 'queued' as const, error: undefined } : job
+    ) : [...jobs]
     if (!queue.some(j => j.status === 'queued')) return
     this.errorSource = undefined
     this.set({ jobs: queue, running: true, stopping: false, error: undefined })
     try {
       for (let index = 0; index < queue.length; index++) {
         if (this.disposed || queue[index].status !== 'queued') continue
-        if (this.state.stopping) { queue[index] = finish(queue[index], 'cancelled'); continue }
+        const beforeRetry = jobs[index]
+        const cancelledBeforeDispatch = () => beforeRetry.status === 'uncertain' ? beforeRetry : finish(queue[index], 'cancelled')
+        if (this.state.stopping) { queue[index] = cancelledBeforeDispatch(); continue }
         const previousId = retry ? queue[index].taskId : undefined
         const taskId = previousId ?? identifier()
         const request = new AbortController()
@@ -240,7 +254,7 @@ export class SessionBinding {
           // between this lookup and the POST, the host also fences the same ID.
           let result = previousId ? await this.savedResult(taskId, signal) : undefined
           if (!result && this.state.stopping) {
-            queue[index] = finish(queue[index], 'cancelled')
+            queue[index] = cancelledBeforeDispatch()
             continue
           }
           if (!result) {
@@ -264,7 +278,8 @@ export class SessionBinding {
           } else {
             const rejected = error instanceof HttpFailure && (
               [400, 403, 404, 413, 422].includes(error.status) ||
-              (error.code === 'task_busy' && jobs[index].status !== 'uncertain')
+              error.code === 'task_timeout' ||
+              (error.code === 'task_busy' && beforeRetry.status !== 'uncertain')
             )
             queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
               error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }

@@ -258,6 +258,27 @@ test('connection classifies executable permissions and separates its deadline fr
   }
 })
 
+test('the task deadline reports a timeout and releases the session without publishing', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-deadline-'))
+  const { service } = harness(root, 'ok')
+  const deadline = new AbortController()
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 300_000 ? deadline.signal : timeout(ms))
+  const caller = new AbortController().signal
+  try {
+    await assert.rejects(service.submit('s', randomUUID(), caller, async signal => {
+      deadline.abort(new DOMException('Deadline reached', 'TimeoutError'))
+      signal.throwIfAborted()
+      return { intent: {} }
+    }), { code: 'task_timeout' })
+    assert.equal(await service.active('s'), null)
+    assert.deepEqual((await service.store.list('s', caller)).results, [])
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a completed reply beyond the preview limit can export alone or in a combined document', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-large-reply-'))
   const { service } = harness(root, 'ok')
