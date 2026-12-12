@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -72,4 +73,17 @@ test('vendored contract fixtures retain their exact exported bytes and inventory
     assert.equal(hash(bytes), file.sha256, file.path)
   }
   assert.equal(paths.size, 0)
+})
+
+test('the pinned Machine client archive matches its local receipt and npm lock', async () => {
+  const name = '@zhyx91/docwen-machine-client'
+  const manifest = JSON.parse(await readFile('package.json', 'utf8'))
+  const lock = JSON.parse(await readFile('package-lock.json', 'utf8'))
+  const entry = lock.packages['node_modules/' + name]
+  const file = 'zhyx91-docwen-machine-client-' + entry.version + '.tgz'
+  assert.equal(manifest.devDependencies[name], 'file:vendor/' + file)
+  assert.equal(entry.resolved, manifest.devDependencies[name])
+  const bytes = await readFile('vendor/' + file)
+  assert.equal((await readFile('vendor/SHA256SUMS', 'utf8')).trim(), hash(bytes) + '  ' + file)
+  assert.equal(entry.integrity, 'sha512-' + createHash('sha512').update(bytes).digest('base64'))
 })

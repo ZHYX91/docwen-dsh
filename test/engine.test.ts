@@ -100,6 +100,21 @@ test('discovers all resource catalogs through a negotiated session', async () =>
   assert.deepEqual([catalog.templates, catalog.numberingSchemes, catalog.optimizations], [[], [], []])
 })
 
+test('discovery hides unsupported defaults and page relationships without losing other operations', async () => {
+  const source = capability('convert.markdown_source.to_docx')
+  const validate = capability('validate.docx')
+  const catalog = await discoverMachine(() => peer(({ id, method, params }, send) => {
+    if (method === 'capability/list') return send({ id, result: { capabilities: [
+      { ...source, options_schema: { ...source.options_schema, properties: { locale: { type: 'string', default: 'zh_CN' } } } },
+      { ...validate, output_shape: { ...validate.output_shape, relation_payloads: ['page_resource'] } },
+      capability('merge.pdf.documents'),
+    ] } })
+    assert.equal(method, 'resource/list')
+    send({ id, result: { kind: (params as Json).kind, resources: [] } })
+  }), signal, performance.now() + 3000)
+  assert.deepEqual(catalog.capabilities.map(c => c.capability_id), ['merge.pdf.documents'])
+})
+
 test('runs a discovered limited capability and preserves input order, public options and progress', async () => {
   const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-snap-')))
   try {
