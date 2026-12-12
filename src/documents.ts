@@ -171,16 +171,16 @@ function sourceTree(markdown: string, options?: typeof noteSyntax) {
   return tree
 }
 
-export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatter(markdown, frontMatterEnd(markdown)))): ImageReference[] {
+export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatter(markdown, frontMatterEnd(markdown)), noteSyntax)): ImageReference[] {
   const definitions = new Map<string, string>()
   const images: (ImageReference & { reference?: string })[] = []
-  const blocks: Span[] = []
-  const excluded: (Span & { inlineHtml?: boolean })[] = []
-  function walk(node: Nodes) {
+  const blocks: (Span & { quotes: number })[] = []
+  const excluded: (Span & { inlineHtml?: boolean; label?: Span })[] = []
+  function walk(node: Nodes, quotes = 0) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end })
+      if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end, quotes })
       if (node.type === 'image' || node.type === 'imageReference') {
         const image = { start, end, token: markdown.slice(start, end), alt: node.alt ?? '' }
         images.push(node.type === 'image' ? { ...image, url: imageDestination(image.token, node) }
@@ -188,13 +188,19 @@ export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatt
         excluded.push({ start, end })
       }
       if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
-        excluded.push({ start, end, inlineHtml: node.type === 'html' })
+        const children = 'children' in node ? node.children : []
+        const first = children[0]?.position?.start.offset, last = children.at(-1)?.position?.end.offset
+        const label = first === undefined || last === undefined ? undefined : { start: first, end: last }
+        excluded.push({ start, end, inlineHtml: node.type === 'html', label })
       }
       if (node.type === 'definition' && !definitions.has(node.identifier)) {
         definitions.set(node.identifier, imageDestination(markdown.slice(start, end), node))
       }
     }
-    if ('children' in node) node.children.forEach(walk)
+    if ('children' in node) {
+      if (node.type === 'blockquote') quotes++
+      for (const child of node.children) walk(child, quotes)
+    }
   }
   walk(tree)
 
@@ -206,6 +212,8 @@ export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatt
       for (let i = exclusion; excluded[i]?.start < end; i++) {
         const span = excluded[i]
         if (span.end <= start) continue
+        // CommonMark images may be part of a hyperlink's label, never its destination or title.
+        if (sizedImage && span.label && start >= span.label.start && end <= span.label.end) continue
         // Until the suffix is masked, an angle destination can look like inline HTML.
         const enclosedHtml = span.inlineHtml && start < span.start && span.end < end
         if (!sizedImage || !enclosedHtml) return false
@@ -239,8 +247,14 @@ export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatt
         url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/'),
         ...(size && { dimensions: size[1] + 'x' + (size[2] ?? '') }) })
     }
+    // Mask only container markers on continuation lines. Keep source offsets
+    // and newlines intact so the CommonMark parser still decides block boundaries.
+    const sizedText = block.quotes ? text.replace(/(?:\r\n|\r|\n)[ \t>]+/gu, prefix => {
+      let depth = 0
+      return prefix.replace(/>/gu, marker => ++depth <= block.quotes ? ' ' : marker)
+    }) : text
     let opening: number | undefined
-    for (const match of text.matchAll(/!\[|[ \t\r\n]+=[ \t\r\n]*(\d*)x(\d*)[ \t\r\n]*\)/gu)) {
+    for (const match of sizedText.matchAll(/!\[|[ \t\r\n]+=[ \t\r\n]*(\d*)x(\d*)[ \t\r\n]*\)/gu)) {
       if (match[0] === '![') {
         opening = match.index
         continue
@@ -252,7 +266,7 @@ export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatt
       const end = block.start + match.index + match[0].length
       if (!sizedVisible(start, end, block.start)) continue
       // Let CommonMark read the destination and alt after masking the authored size suffix.
-      const masked = text.slice(candidate, match.index) + match[0].slice(0, -1).replace(/[^\r\n]/gu, ' ') + ')'
+      const masked = sizedText.slice(candidate, match.index) + match[0].slice(0, -1).replace(/[^\r\n]/gu, ' ') + ')'
       const paragraph = fromMarkdown(masked).children[0]
       if (paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) continue
       const node = paragraph.children[0]

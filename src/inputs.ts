@@ -77,7 +77,8 @@ export function bindImagePaths(markdown: string, paths: Map<string, string>, ima
 
   const edits: [number, number, string][] = []
   for (const image of images) {
-    if (image.linkOnly) continue
+    // Core uses this exact resource-less token to carry a Figure or image ID.
+    if (image.linkOnly || image.token === '![image omitted]()') continue
     if (image.url === '') {
       edits.push([image.start, image.end, imageDescription(image.alt)])
       continue

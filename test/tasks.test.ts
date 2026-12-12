@@ -821,11 +821,12 @@ test('multipart basenames remain distinct in Markdown and support standard escap
     assert.equal((await missing.json()).code, 'markdown_image_missing')
     assert.equal(plannedInputNames.length, 1)
 
-    const omitted = await dispatch(request('![image omitted]()', []))
+    const carrier = 'Figure: Chart ^fig-sample\n\n![image omitted]()\n\nSee @[[#^fig-sample]].'
+    const omitted = await dispatch(request(carrier, []))
     const omittedResult = await omitted.json()
     assert.equal(omitted.status, 200, JSON.stringify(omittedResult))
     assert.deepEqual(plannedInputNames.at(-1), ['note.md'])
-    assert.equal((await service.store.read('s', omittedResult.id, omittedResult.primary, signal)).bytes.toString(), 'image omitted')
+    assert.equal((await service.store.read('s', omittedResult.id, omittedResult.primary, signal)).bytes.toString(), carrier)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -900,6 +901,22 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
       assert.equal(word.bytes.toString(), header + rendered + '\n\n' + definition + 'coverchartescapedwikireference')
     }
 
+    const linked = '[See ![Diagram](images/chart.png =20x10) details](https://example.invalid/diagram)'
+    const quote = '> ![Figure](images/chart.png\n> =20x10)'
+    const footnote = 'a[^1]\n\n[^1]: ![](images/chart.png)'
+    const carrier = 'Figure: Chart ^fig-sample\n\n![image omitted]()\n\nSee @[[#^fig-sample]].'
+    markdown = Buffer.from([linked, quote, footnote, carrier].join('\n\n'))
+    for (const action of ['process', 'export'] as const) {
+      const response = await convert(action)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      const file = await service.store.read('s', result.id, result.primary, signal)
+      const target = action === 'process' ? 'images/asset-2.png' : 'images/image-1.png'
+      assert.equal(file.bytes.toString(), markdown.toString().replaceAll('images/chart.png', target)
+        .replace('\n> =20x10)', ' =20x10)') + 'chart')
+      assert.deepEqual(reads.splice(0), [...(action === 'process' ? [note] : []), '/workspace/images/chart.png'])
+    }
+
     markdown = Buffer.from('\uFEFF前文🗺️![图](images/chart.png)🍵正文')
     for (const action of ['process', 'export'] as const) {
       const response = await convert(action)
@@ -920,7 +937,7 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
         assert.deepEqual(reads.splice(0), action === 'process' ? [note] : [])
       }
     }
-    assert.equal(plannedInputNames.length, 4)
+    assert.equal(plannedInputNames.length, 6)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

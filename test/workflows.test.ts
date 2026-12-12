@@ -102,6 +102,42 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
   ])
 })
 
+test('footnote images, linked sized images and quoted continuations share source-aligned bindings', () => {
+  const note = '![](one.png)'
+  const linked = '![Diagram](active.png =20x10)'
+  const quote = '![Figure](active.png\n> =20x10)'
+  const nested = '![Nested](active.png\r\n> > =20x10)'
+  const markdown = 'a[^1]\n\n[^1]: ' + note + '\n\n[See ' + linked + ' details](https://example.invalid/diagram)' +
+    '\n\n> ' + quote + '\n\n> > ' + nested
+  assert.deepEqual(imageTargets(markdown), [note, linked, quote, nested].map(token =>
+    ({ token, url: token === note ? 'one.png' : 'active.png' })))
+  const paths = new Map([note, linked, quote, nested].map(token => [token, 'images/' + (token === note ? 'one.png' : 'active.png')]))
+  assert.equal(bindImagePaths(markdown, paths).markdown, 'a[^1]\n\n[^1]: ![](images/one.png)\n\n' +
+    '[See ![Diagram](images/active.png =20x10) details](https://example.invalid/diagram)\n\n' +
+    '> ![Figure](images/active.png =20x10)\n\n> > ![Nested](images/active.png =20x10)')
+  assert.deepEqual(imageTargets('[Label](target "![Title](ignored.png =20x10)")'), [])
+  assert.deepEqual(imageTargets('[Label `' + linked + '`](target)'), [])
+})
+
+test('drafts remove linked and quoted sized image bytes while preserving surrounding prose', () => {
+  for (const target of ['active.png', 'data:image/png;base64,AQID']) {
+    const linked = '[See ![Diagram](' + target + ' =20x10) details](https://example.invalid/diagram)'
+    const quote = '> ![Figure](' + target + '\n> =20x10)'
+    assert.deepEqual(sections(linked), [{ label: 'entire', markdown: linked,
+      draftMarkdown: '[See Diagram details](https://example.invalid/diagram)' }])
+    assert.deepEqual(sections(quote), [{ label: 'entire', markdown: quote, draftMarkdown: '> Figure' }])
+  }
+})
+
+test('only the authenticated resource-less image spelling survives export verbatim', () => {
+  const token = '![image omitted]()'
+  const markdown = 'Figure: Chart ^fig-sample\n\n' + token + '\n\nSee @[[#^fig-sample]].\n\n' + token + ' ^image-system'
+  assert.deepEqual(imageTargets(markdown), [])
+  assert.deepEqual(bindImagePaths(markdown, new Map()), { markdown, images: [] })
+  assert.equal(bindImagePaths('![Image omitted]()', new Map()).markdown, 'Image omitted')
+  assert.equal(sections(markdown)[0].draftMarkdown, markdown.replaceAll(token, 'image omitted'))
+})
+
 test('recognizes sized angle destinations without processing literal HTML or inline code', () => {
   const angle = '![Chart](<a chart.png> =20x10)'
   const literal = '<span title="' + angle + '">Literal HTML</span>'
