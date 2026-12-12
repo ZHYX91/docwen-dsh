@@ -900,6 +900,17 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
       assert.equal(word.bytes.toString(), header + rendered + '\n\n' + definition + 'coverchartescapedwikireference')
     }
 
+    markdown = Buffer.from('\uFEFF前文🗺️![图](images/chart.png)🍵正文')
+    for (const action of ['process', 'export'] as const) {
+      const response = await convert(action)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      const file = await service.store.read('s', result.id, result.primary, signal)
+      const target = action === 'process' ? 'asset-2' : 'image-1'
+      assert.equal(file.bytes.toString(), '\uFEFF前文🗺️![图](images/' + target + '.png)🍵正文chart')
+      assert.deepEqual(reads.splice(0), [...(action === 'process' ? [note] : []), '/workspace/images/chart.png'])
+    }
+
     for (const url of ['?width=640', '%2Foutside.png?width=640', '%2e%2e/outside.png#center', 'https://example.test/cover.png#center']) {
       markdown = Buffer.from('![](' + url + ')')
       for (const action of ['process', 'export'] as const) {
@@ -909,7 +920,7 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
         assert.deepEqual(reads.splice(0), action === 'process' ? [note] : [])
       }
     }
-    assert.equal(plannedInputNames.length, 2)
+    assert.equal(plannedInputNames.length, 4)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })

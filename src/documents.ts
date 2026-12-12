@@ -150,7 +150,28 @@ function imageDestination(token: string, node: { type: 'image' | 'definition'; u
   return parsed?.type === node.type ? parsed.url : node.url
 }
 
-export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMatter(markdown, frontMatterEnd(markdown)))): ImageReference[] {
+// Micromark consumes an initial BOM without counting it. Keep its indentation
+// and column rules, but make every offset address the original UTF-16 string.
+function sourceTree(markdown: string, options?: typeof noteSyntax) {
+  const tree = fromMarkdown(markdown, options)
+  if (!markdown.startsWith('\uFEFF')) return tree
+  const seen = new Set<object>()
+  function restore(node: Nodes) {
+    if (node.position) {
+      for (const point of [node.position.start, node.position.end]) {
+        if (point.offset !== undefined && !seen.has(point)) {
+          point.offset++
+          seen.add(point)
+        }
+      }
+    }
+    if ('children' in node) node.children.forEach(restore)
+  }
+  restore(tree)
+  return tree
+}
+
+export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatter(markdown, frontMatterEnd(markdown)))): ImageReference[] {
   const definitions = new Map<string, string>()
   const images: (ImageReference & { reference?: string })[] = []
   const blocks: Span[] = []
@@ -264,7 +285,7 @@ export function imageDescription(alt: string): string {
 const noteSyntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
 type MarkdownNote = Span & { id: string; prefix: string; definition: boolean; owner?: number }
 
-function markdownNotes(markdown: string, tree: Nodes, includeNoteReferences = false): MarkdownNote[] {
+function markdownNotes(markdown: string, tree: Nodes): MarkdownNote[] {
   const notes: MarkdownNote[] = []
   function add(label: string, start: number, end: number, definition: boolean, owner?: number) {
     const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
@@ -275,12 +296,11 @@ function markdownNotes(markdown: string, tree: Nodes, includeNoteReferences = fa
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      const scanReferences = owner === undefined || includeNoteReferences
-      if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && scanReferences)) {
+      if (node.type === 'footnoteDefinition' || node.type === 'footnoteReference') {
         const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
         if (label) add(label[1], start, node.type === 'footnoteDefinition' ? end : start + label[0].length,
           node.type === 'footnoteDefinition', owner)
-      } else if (node.type === 'text' && scanReferences) {
+      } else if (node.type === 'text') {
         // GFM leaves references with an equivalent Core spelling as text.
         for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
           const at = start + label.index
@@ -327,7 +347,7 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
       part = part.replace(/^\uFEFF?/u, '$&\n')
     }
     const markdown = index ? part.slice(end) : part
-    const tree = fromMarkdown(index ? markdown : maskFrontMatter(markdown, end), noteSyntax)
+    const tree = sourceTree(index ? markdown : maskFrontMatter(markdown, end), noteSyntax)
     const aliases = new Map<string, string>()
     const edits: (Span & { value: string })[] = []
     function aliasFor(key: string) {
@@ -485,7 +505,7 @@ export function sections(markdown: string): DocumentSection[] {
   }
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
-  let tree = fromMarkdown(markdown, noteSyntax)
+  let tree = sourceTree(markdown, noteSyntax)
   const view = sectionNoteView(markdown, tree)
   // Give Core's extended ATX headings equal-length CommonMark markers for section discovery.
   // The parser still owns block boundaries, and excerpts keep the authored heading markers.
@@ -493,7 +513,7 @@ export function sections(markdown: string): DocumentSection[] {
     (_match, indent: string, marks: string) => indent + '######' + ' '.repeat(marks.length - 6))
   if (parseView !== markdown) {
     markdown = view.markdown
-    tree = fromMarkdown(parseView, noteSyntax)
+    tree = sourceTree(parseView, noteSyntax)
     const boundaries = new Set(view.boundaries.map(boundary => boundary.start))
     tree.children = tree.children.filter(node => node.type !== 'html' || !boundaries.has(node.position?.start.offset ?? -1))
   }
@@ -576,7 +596,7 @@ export function sections(markdown: string): DocumentSection[] {
   for (const use of linkUses) {
     if (!use.image && links.get(use.id)?.dataImage) media.push({ start: use.start, end: use.end, alt: use.label })
   }
-  const notes = markdownNotes(markdown, tree, true)
+  const notes = markdownNotes(markdown, tree)
   const definitions = new Map<string, SectionNote>()
   const omittedNotes: MarkdownEdit[] = []
   const references: MarkdownNote[] = []

@@ -8,7 +8,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
 import { hello, plan, capability, runFixture, collectFixture } from './machine-fixture.js'
-import { hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
+import { hash, imageTargets, isolateReplyMarkdown, markdownImages, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
 import { bindImagePaths } from '../src/inputs.js'
@@ -20,6 +20,45 @@ test('selects inline and reference-style images but leaves code and ordinary lin
     { token: '![Photo](<a b.png>)', url: 'a b.png' },
     { token: '![Other][photo]', url: 'refs/image.png' },
   ])
+})
+
+test('image spans use the original UTF-16 string including a BOM without YAML', () => {
+  for (const [before, after] of [['前文', '正文'], ['🪷', '🗺️'], ['', '']]) {
+    const token = '![图](foo.png)'
+    const prefix = '\uFEFF' + before
+    const markdown = prefix + token + after
+    const images = markdownImages(markdown)
+    assert.deepEqual(images.map(image => [image.start, image.end, image.token]),
+      [[prefix.length, prefix.length + token.length, token]])
+    assert.equal(bindImagePaths(markdown, new Map([[token, 'images/image-1.png']]), images).markdown,
+      prefix + '![图](images/image-1.png)' + after)
+  }
+  const markdown = '\uFEFF   🧭![[a.png|图]]🌕\n\n    ![code](b.png)'
+  assert.deepEqual(imageTargets(markdown), [{ token: '![[a.png|图]]', url: 'a.png' }])
+  assert.equal(bindImagePaths(markdown, new Map([['![[a.png|图]]', 'images/a.png']])).markdown,
+    '\uFEFF   🧭![图](images/a.png)🌕\n\n    ![code](b.png)')
+})
+
+test('reply isolation preserves BOM, adjacent emoji and complete link and note labels', () => {
+  const part = '\uFEFF🍵[link][ref]🗺️![图][ref]🌏[^n]尾\r\n\r\n[ref]: foo.png\r\n[^n]: Note.'
+  assert.deepEqual(isolateReplyMarkdown([part, part]), [1, 2].map(i => {
+    const prefix = 'docwen-ref-1-' + i + '-'
+    return '\uFEFF🍵[link][' + prefix + '1]🗺️![图][' + prefix + '1]🌏[^' + prefix +
+      '2]尾\r\n\r\n[' + prefix + '1]: foo.png\r\n[^' + prefix + '2]: Note.'
+  }))
+})
+
+test('combined replies rename references inside lazy prose and nested notes with their own definitions', () => {
+  const first = 'Body[^1].\n\n[^1]: first\nOrdinary prose[^2].\n\n[^2]: second'
+  const second = 'Body[^1].\n\n[^1]: parent[^2].\n\n    Again[^2]. ' +
+    'Literal `[^2]` and \\[^2].\n\n[^2]: child'
+  const [one, two] = isolateReplyMarkdown([first, second])
+  assert.equal(one, 'Body[^docwen-ref-1-1-1].\n\n[^docwen-ref-1-1-1]: first\n' +
+    'Ordinary prose[^docwen-ref-1-1-2].\n\n[^docwen-ref-1-1-2]: second')
+  assert.equal(two, 'Body[^docwen-ref-1-2-1].\n\n[^docwen-ref-1-2-1]: parent[^docwen-ref-1-2-2].\n\n' +
+    '    Again[^docwen-ref-1-2-2]. Literal `[^2]` and \\[^2].\n\n[^docwen-ref-1-2-2]: child')
+  assert.equal(isolateReplyMarkdown(['\uFEFFSee [one].\n\n[one]: https://first', 'Next'])[0],
+    '\uFEFFSee [one][docwen-ref-1-1-1].\n\n[docwen-ref-1-1-1]: https://first')
 })
 
 test('omits an inline Wiki image from quoted text without changing the source', () => {
