@@ -2,6 +2,18 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { attachmentChoices, attachmentItem, compatible, fileMedia, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, wireIntent, workbenchOptions, type Capability, type Item, type Job } from '../src/client-model.js'
 import { SessionBinding } from '../src/client-session.js'
+import { parsePages } from '../src/client-model.js'
+
+test('page drafts enforce the live item ceiling and selection count independently', () => {
+  const rule = { minItems: 1, maxItems: 2, items: { minimum: 1, maximum: 5 } }
+  const parse = (text: string) => parsePages(text, rule, en => en)
+  assert.deepEqual(parse('5，1'), { value: [5, 1], error: '' })
+  assert.deepEqual(parse('   '), { error: '' })
+  assert.match(parse('6').error, /exceed 5/)
+  assert.match(parse('3,4,5').error, /at most 2/)
+  for (const draft of ['0', '5,5', '1.1', '2,']) assert.ok(parse(draft).error)
+  assert.deepEqual(parsePages('6, 5, 4', { items: { minimum: 1 } }, en => en).value, [6, 5, 4])
+})
 
 
 const item = (name: string): Item => ({ key: name, label: name, media: fileMedia(name), source: { kind: 'workspace', path: name } })
@@ -184,6 +196,34 @@ test('lost replies recover only the owning result and do not redispatch complete
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2], posts[0])
 })
+test('a status revision recovers a saved reply after the POST response and direct lookup are lost', async t => {
+  const posts: string[] = []
+  let reads = 0
+  const binding = new SessionBinding('session')
+  const signal = new AbortController().signal
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    switch (query.get('action')) {
+      case 'status': return Response.json({ active: null, resultRevision: String(posts.length) })
+      case 'list': return Response.json({ results: posts.map(id => result(id)) })
+      case 'result': reads++; return Response.json({}, { status: 503 })
+      case 'run': posts.push(query.get('taskId')!); throw new TypeError('Lost reply')
+      default: throw new Error('Unexpected action')
+    }
+  })
+  await binding.refreshActive(signal)
+  await binding.submit([exportJob('reply')])
+  assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  await binding.submit([exportJob('reply')])
+  await binding.refreshActive(signal)
+  const [job] = binding.snapshot().jobs
+  assert.deepEqual([job.status, job.resultId, job.error], ['done', posts[0], undefined])
+  assert.equal(binding.snapshot().results[0].id, posts[0])
+  await binding.retry(posts[0])
+  assert.equal(posts.length, 1)
+  assert.equal(reads, 1)
+})
+
 test('a matching list entry settles an unconfirmed task only with a valid primary file', async t => {
   const posts: string[] = []
   let rows: unknown[] = []

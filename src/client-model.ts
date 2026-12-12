@@ -22,9 +22,29 @@ export interface Schema {
   enum?: (string | number)[]
   minimum?: number
   maximum?: number
+  minItems?: number
+  maxItems?: number
   items?: Schema
   'x-docwen-resource-kind'?: string
   'x-docwen-resource-target'?: string
+}
+
+export function parsePages(text: string, spec: Schema, t: Text): { value?: number[]; error: string } {
+  const trimmed = text.trim()
+  if (!trimmed) return { error: '' }
+  const parts = trimmed.split(/[,，\s]+/)
+  if (spec.maxItems !== undefined && parts.length > spec.maxItems)
+    return { error: t(`Select at most ${spec.maxItems} pages.`, `最多选择 ${spec.maxItems} 页。`) }
+  if (spec.minItems !== undefined && parts.length < spec.minItems)
+    return { error: t(`Select at least ${spec.minItems} pages.`, `至少选择 ${spec.minItems} 页。`) }
+  const numbers = parts.map(Number)
+  const maximum = spec.items?.maximum
+  if (maximum !== undefined && numbers.some(n => n > maximum))
+    return { error: t(`Page numbers must not exceed ${maximum}.`, `页码不能超过 ${maximum}。`) }
+  return parts.every(part => /^\d+$/.test(part)) &&
+    numbers.every(n => Number.isSafeInteger(n) && n >= (spec.items?.minimum ?? 0)) && new Set(numbers).size === numbers.length
+    ? { value: numbers, error: '' }
+    : { error: t('Enter whole page numbers with no repeats, for example 1, 3, 4.', '请输入不同的整数页码，例如 1，3，4。') }
 }
 
 export interface Capability {

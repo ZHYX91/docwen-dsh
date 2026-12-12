@@ -1,5 +1,6 @@
 import { useId, useState, type ChangeEvent } from 'react'
 import { allowedOcrChoice } from './task-request.js'
+import { parsePages } from './client-model.js'
 import type { Catalog, OptionDrafts, Options, Schema, Text } from './client-model.js'
 
 const labels: Record<string, [string, string]> = {
@@ -167,23 +168,15 @@ function Field({ name, spec, options, value, setValue, catalog, required, t, dra
     const integers = spec.items?.type === 'integer'
     const raw = typeof draft === 'string' ? draft : value === undefined ? ''
       : integers && Array.isArray(value) ? value.join(', ') : JSON.stringify(value)
-    const message = integers ? t('Enter whole page numbers with no repeats, for example 1, 3, 4.', '请输入不同的整数页码，例如 1，3，4。')
-      : t('Enter a JSON array.', '请输入有效的 JSON 数组。')
     function parse(text: string): { value?: unknown[]; error: string } {
+      if (integers) return parsePages(text, spec, t)
       const trimmed = text.trim()
       if (!trimmed) return { error: '' }
-      if (integers) {
-        const parts = trimmed.split(/[,，\s]+/)
-        const numbers = parts.map(Number)
-        return parts.every(part => /^\d+$/.test(part)) &&
-          numbers.every(n => Number.isSafeInteger(n) && n >= (spec.items?.minimum ?? 0)) && new Set(numbers).size === numbers.length
-          ? { value: numbers, error: '' } : { error: message }
-      }
       try {
         const list: unknown = JSON.parse(trimmed)
         if (Array.isArray(list)) return { value: list, error: '' }
       } catch { /* Keep incomplete JSON as a draft until the user corrects it. */ }
-      return { error: message }
+      return { error: t('Enter a JSON array.', '请输入有效的 JSON 数组。') }
     }
     const attributes = { id, required, value: raw,
       ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => { element?.setCustomValidity(parse(raw).error) },

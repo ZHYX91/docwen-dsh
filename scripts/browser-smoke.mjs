@@ -217,6 +217,13 @@ async function checkBrowser(host) {
     assert.ok(partition, 'The installed Core must expose a page-selection operation')
     await page.getByRole('combobox', { name: /^Operation/ }).selectOption(partition.capability_id)
     const pages = page.getByLabel('Page numbers', { exact: true })
+    const pageLimit = partition.options_schema.properties.pages.items.maximum
+    if (pageLimit !== undefined) {
+      await pages.fill(String(pageLimit + 1))
+      assert.ok(await pages.evaluate(input => input.validity.customError && !input.form.checkValidity()))
+      await pages.fill(String(pageLimit))
+      assert.ok(await pages.evaluate(input => input.validity.valid))
+    }
     await pages.fill('2, 2')
     assert.equal(await pages.evaluate(input => input.validity.customError), true)
     await pages.scrollIntoViewIfNeeded()
@@ -321,6 +328,7 @@ async function checkBrowser(host) {
     const exportButton = dialog.getByRole('button', { name: 'Export Word', exact: true })
     const exportPosts = []
     let exportReads = 0
+    let listRefreshes = 0
     const exportRecoveryRoute = url => url.pathname === '/api/docwen-dsh' && url.searchParams.get('sessionId') === host.sessionId
     const dropExportResponse = async route => {
       const request = route.request()
@@ -337,21 +345,28 @@ async function checkBrowser(host) {
         exportReads++
         if (exportReads === 1) return route.fulfill({ status: 503, json: { error: 'Unavailable during the test' } })
       }
+      if (query.get('action') === 'list' && exportReads) listRefreshes++
       return route.continue()
     }
     await page.route(exportRecoveryRoute, dropExportResponse)
     let exportId
     try {
-      await exportButton.click()
-      const recover = dialog.getByRole('button', { name: 'Check and retry this task', exact: true })
-      await recover.waitFor({ timeout: CORE_RESPONSE_TIMEOUT + 6_000 })
-      assert.equal(await exportButton.isDisabled(), true, 'Ordinary export cannot replace the unconfirmed attempt')
-      await recover.click()
+      // The status watcher can reconcile the saved ID before a retry button is actionable.
+      const [attempt] = await Promise.all([
+        page.waitForEvent('requestfailed', {
+          predicate: request => isRun(request, host.sessionId), timeout: CORE_RESPONSE_TIMEOUT,
+        }),
+        exportButton.click(),
+      ])
+      assert.equal(await attempt.response(), null, 'The saved export response must be dropped')
       exportId = exportPosts[0]
       await dialog.locator('[role=status] a[download][href*="resultId=' + exportId + '"]').waitFor()
+      await dialog.getByRole('status').filter({ hasText: /Completed/ }).waitFor()
+      assert.ok(listRefreshes > 0, 'The results list must recover the saved reply automatically')
+      assert.equal(await dialog.getByRole('button', { name: 'Check and retry this task', exact: true }).count(), 0)
       assert.ok(await exportButton.isEnabled())
-      assert.equal(exportPosts.length, 1, 'Checking the saved reply must not post a second export')
-      assert.equal(exportReads, 2)
+      assert.equal(exportPosts.length, 1, 'Automatic recovery must not post a second export')
+      assert.equal(exportReads, 1)
     } finally { await page.unroute(exportRecoveryRoute, dropExportResponse) }
     const exported = dialog.locator('[role=status] a[download][href*="resultId=' + exportId + '"]').filter({ hasText: /\.docx$/i })
     const docx = await downloadZip(page, exported, 'historical-reply.docx')
@@ -541,6 +556,15 @@ async function checkBrowser(host) {
         // The first read is unavailable too; the manual retry must recover the exact result.
         if (reads === 1) return route.fulfill({ status: 503, json: { error: 'Unavailable during the test' } })
       }
+      // Keep the first row absent from background snapshots until the manual lookup.
+      // Otherwise the revision watcher legitimately finishes it while we check the UI.
+      if (action === 'list' && posts.length && reads < 2) {
+        const response = await route.fetch()
+        assert.ok(response.ok())
+        const snapshot = await response.json()
+        snapshot.results = snapshot.results.filter(row => row.id !== posts[0])
+        return route.fulfill({ response, json: snapshot })
+      }
       return route.continue()
     }
     const lost = page.getByRole('listitem').filter({ hasText: /lost-reply\.docx · / })
@@ -565,6 +589,9 @@ async function checkBrowser(host) {
       const replyDialog = page.getByRole('dialog', { name: 'Export reply to Word' })
       await replyAction.click()
       await replyDialog.getByRole('checkbox', { name: 'Include in combined export in the DocWen panel' }).check()
+      await replyDialog.getByRole('button', { name: 'Check and retry this task', exact: true }).waitFor()
+      assert.ok(await replyDialog.getByRole('button', { name: 'Export Word', exact: true }).isDisabled(),
+        'Ordinary export cannot replace the unconfirmed attempt')
       await replyDialog.getByRole('button', { name: 'Close', exact: true }).click()
       const combined = page.getByRole('group', { name: 'Selected replies', exact: true })
       assert.equal(await combined.getByRole('button', { name: 'Export combined Word document', exact: true }).isDisabled(), true)
