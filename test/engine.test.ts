@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { spawn } from 'node:child_process'
 import { test } from 'node:test'
 
 import { collectBundle, hash, readResult, readResultFile, snapshot } from '../src/documents.js'
@@ -131,6 +132,49 @@ test('does not dispatch a capability that became unavailable after earlier disco
     send({ id, result: { capabilities: [{ capability_id: 'validate.docx', availability: 'unavailable' }] } })
   }), 'validate.docx', [], 'staging', {}, signal), { code: 'unsupported_operation' })
   assert.deepEqual(ids, ['capability/list'])
+})
+
+test('does not accept duplicate or truncated output after the completed task', async (t) => {
+  for (const kind of ['duplicate', 'truncated'] as const) {
+    await t.test(kind, async () => {
+      const child = peer(({ id, method }, send) => {
+        if (method === 'capability/list') return send({ id, result: { capabilities: [
+          { capability_id: 'merge.pdf.documents', availability: 'available', options_schema: { properties: {} } },
+        ] } })
+        if (method === 'task/plan') return send({ id, result: { plan_id: 'p', capability_id: 'merge.pdf.documents' } })
+        send({ id, result: { state: 'accepted', task_id: 'task.1' } })
+        const completed = { method: 'task/completed', params: { task_id: 'task.1', sequence: 1, bundle: {}, diagnostics: [] } }
+        send(completed)
+        if (kind === 'duplicate') send({ ...completed, params: { ...completed.params, sequence: 2 } })
+        else (child.stdout as PassThrough).write('Content-Length: 25\r\n\r\n{"jsonrpc":')
+      })
+      await assert.rejects(runMachine(child, 'merge.pdf.documents', [], os.tmpdir(), {}, signal),
+        kind === 'duplicate' ? /after completion/ : /Truncated Machine frame/)
+      assert.equal(await child.waitForExit(), true)
+    })
+  }
+})
+
+test('waits for the actual process pipe to close before accepting a terminal result', { timeout: 15_000 }, async (t) => {
+  for (const mode of ['valid', 'duplicate', 'truncated']) {
+    await t.test(mode, async () => {
+      const child = spawn(process.execPath, [path.resolve('test/fixtures/machine-terminal-tail.mjs'), mode], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const done = new Promise<{ exitCode: number | null }>((resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', exitCode => resolve({ exitCode }))
+      })
+      const managed: ManagedProcess = { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, done,
+        terminate: () => { child.kill() }, waitForExit: async () => { await done; return true } }
+      try {
+        const result = runMachine(managed, 'merge.pdf.documents', [], os.tmpdir(), {}, signal)
+        if (mode === 'valid') assert.equal((await result).taskId, 'task.1')
+        else await assert.rejects(result, mode === 'duplicate' ? /after completion/ : /Truncated Machine frame/)
+        assert.equal((await done).exitCode, 0)
+      } finally { child.kill() }
+    })
+  }
 })
 
 test('rejects a plan for a different capability before submitting it', async () => {
