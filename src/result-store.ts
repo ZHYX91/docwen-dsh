@@ -51,7 +51,11 @@ async function directory(parent: string, name: string, create: boolean): Promise
   return target
 }
 
+export type PrivateDirectory = { path: string; identity: string }
+
 export class ResultStore {
+  private readonly recovery = new Map<string, boolean>()
+  private readonly unrecorded = new Set<string>()
   private readonly indexes = new Map<string, ResultIndex>()
   private revision = 0
   private readonly sessionRevisions = new Map<string, string>()
@@ -76,12 +80,61 @@ export class ResultStore {
     if (create) await mkdir(this.home, { recursive: true, mode: 0o700 })
     return directory(await directory(await realpath(this.home), 'docwen-dsh', create), hash(session), create)
   }
-  async resultRevision(session: string): Promise<string> {
+  async status(session: string) {
     try {
-      return hash((await directoryGeneration(await this.root(session))).generation + '|' + (this.sessionRevisions.get(session) ?? ''))
+      const root = await this.root(session)
+      const resultRevision = hash((await directoryGeneration(root)).generation + '|' + (this.sessionRevisions.get(session) ?? ''))
+      let pending = this.recovery.get(resultRevision)
+      if (pending === undefined) {
+        pending = (await readdir(root)).some(name => name.startsWith('.cleanup-'))
+        this.recovery.set(resultRevision, pending)
+        if (this.recovery.size > 256) this.recovery.delete(this.recovery.keys().next().value!)
+      }
+      return { resultRevision, cleanupPending: pending || this.unrecorded.has(session) }
     } catch (error) {
-      if (absent(error)) return ''
+      if (absent(error)) return { resultRevision: '', cleanupPending: this.unrecorded.has(session) }
       throw error
+    }
+  }
+  async reserve(session: string, id: string): Promise<PrivateDirectory> {
+    const folder = await this.staging(session)
+    try {
+      return { path: folder, identity: (await directoryGeneration(folder)).identity }
+    } catch (error) {
+      await this.record(session, id, { path: folder, identity: 'unknown' }, 'cleanup_pending', error)
+      throw error
+    }
+  }
+  private async checkOwner(session: string, folder: PrivateDirectory) {
+    const root = await this.root(session)
+    if (path.dirname(folder.path) !== root || !/^\.(staging|deleted)-[a-z0-9-]+$/iu.test(path.basename(folder.path)) ||
+        await realpath(folder.path) !== folder.path || (await directoryGeneration(folder.path)).identity !== folder.identity)
+      throw new Error('Private document directory changed.')
+  }
+  async record(session: string, id: string, folder: PrivateDirectory, state: 'awaiting_exit' | 'cleanup_pending', error?: unknown) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    const receipt = JSON.stringify({ state, id, directory: path.basename(folder.path), identity: folder.identity,
+      at: new Date().toISOString(), code: typeof code === 'string' && /^[A-Z_]+$/u.test(code) ? code : undefined })
+    try {
+      const root = await this.root(session)
+      if (state === 'awaiting_exit') await this.checkOwner(session, folder)
+      const target = state === 'awaiting_exit' ? path.join(folder.path, '.awaiting-exit.json')
+        : path.join(root, '.cleanup-' + randomUUID() + '.json')
+      await writeFile(target, receipt, { flag: 'wx', mode: 0o600 })
+      this.recovery.clear()
+    } catch {
+      this.unrecorded.add(session)
+      process.emitWarning(receipt, { code: 'DOCWEN_RECOVERY' })
+    }
+  }
+  async release(session: string, id: string, folder: PrivateDirectory) {
+    try {
+      await this.checkOwner(session, folder)
+      await rm(folder.path, { recursive: true, force: true })
+      return true
+    } catch (error) {
+      await this.record(session, id, folder, 'cleanup_pending', error)
+      return false
     }
   }
   async staging(session: string) {
@@ -228,8 +281,9 @@ export class ResultStore {
     const root = await this.root(session)
     const source = path.join(root, id)
     const trash = path.join(root, '.deleted-' + randomUUID())
+    const { identity } = await directoryGeneration(source)
     await rename(source, trash)
     this.changed(root, session, id)
-    await rm(trash, { recursive: true, force: true })
+    return this.release(session, id, { path: trash, identity })
   }
 }

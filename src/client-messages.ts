@@ -2,7 +2,7 @@ import { HttpFailure, type Text } from './client-model.js'
 import type { IssueCode } from './issues.js'
 import { MAX_FILES_PER_TASK } from './limits.js'
 
-type UiIssueCode = IssueCode | 'preview_failed' | 'sections_unavailable' | 'reply_lookup_failed' | 'reply_preview_failed' | 'proofread_skipped' | 'saved_with_warnings'
+type UiIssueCode = IssueCode | 'preview_failed' | 'sections_unavailable' | 'reply_lookup_failed' | 'reply_preview_failed' | 'proofread_skipped' | 'saved_with_warnings' | 'cleanup_pending'
 const messages: Record<UiIssueCode, [string, string]> = {
   docwen_not_found: ['DocWen was not found on the computer running Harness. Check that it is installed and can run, then select Check again.',
     '运行 Harness 的电脑上没有找到 DocWen · 博文简记。请确认已安装、当前账号可以运行它，再点「重新检查」。'],
@@ -52,12 +52,14 @@ const messages: Record<UiIssueCode, [string, string]> = {
   request_cancelled: ['The request was cancelled.', '请求已取消。'],
   task_timeout: ['The task took more than five minutes. Try a smaller file or batch.', '这项任务超过了五分钟。请换一份较小的文件，或减少每批处理的文件。'],
   operation_failed: ['DocWen could not finish. Check the files and options before trying again.', '博文简记未能完成处理。请检查文件和选项后重试。'],
-  preview_too_large: ['This file is too large to preview. Download it to open it.', '文件过大，无法预览。请下载后打开。'],
+  preview_too_large: ['The preview is too large. Download the file to open it.', '预览内容过大。请下载文件后打开。'],
   preview_failed: ['The file could not be previewed. Open the original file or download the saved result.',
     '无法预览这份文件。请打开原文件或下载已保存的结果。'],
   sections_unavailable: ['No sections are available. Try opening another document.', '没有可选章节。请尝试打开另一份文档。'],
   proofread_skipped: ['The file was saved without proofreading. Enable at least one check to run proofreading.',
     '文件已保存，但未执行校对。需要校对时，请至少启用一项检查。'],
+  cleanup_pending: ['Some temporary files remain. Ask the Harness administrator to check the cleanup record.',
+    '部分临时文件未能清理。请联系 Harness 管理员查看清理记录。'],
   saved_with_warnings: ['The file was saved with a warning. Open the result to check it.', '文件已保存。请打开结果，检查内容是否符合预期。'],
 }
 

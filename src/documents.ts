@@ -16,7 +16,7 @@ import { IMAGE_TYPES } from './media.js'
 import { DOCX, object, objects, text, type Input } from './machine.js'
 
 export { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
-import { MAX_RESULT } from './limits.js'
+import { MAX_PREVIEW, MAX_RESULT } from './limits.js'
 export {IMAGE_TYPES, IMAGE_MEDIA} from './media.js'
 export function hash(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -253,6 +253,10 @@ export function imageTargets(markdown: string, images = markdownImages(markdown)
   })
 }
 
+export function linkedImageTargets(markdown: string, images = markdownImages(markdown)): ImageTarget[] {
+  return imageTargets(markdown, images).filter(({ url }) => !inlineImage.test(url))
+}
+
 export function imageDescription(alt: string): string {
   return alt.replace(/[\\\x60*_{}\[\]<>#+.!|()~&=-]/gu, '\\$&')
 }
@@ -469,6 +473,16 @@ function sectionNoteView(markdown: string, tree: ReturnType<typeof fromMarkdown>
 }
 
 export function sections(markdown: string): DocumentSection[] {
+  if (Buffer.byteLength(markdown) > MAX_PREVIEW) throw new DocWenIssue('preview_too_large')
+  // Shared notes and definitions may appear in every section. Charge the encoded
+  // response incrementally, including JSON escapes, optional drafts and commas.
+  const output: DocumentSection[] = []
+  let remaining = MAX_PREVIEW - 2
+  const append = (section: DocumentSection) => {
+    remaining -= Buffer.byteLength(JSON.stringify(section)) + (output.length ? 1 : 0)
+    if (remaining < 0) throw new DocWenIssue('preview_too_large')
+    output.push(section)
+  }
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
   let tree = fromMarkdown(markdown, noteSyntax)
@@ -645,7 +659,9 @@ export function sections(markdown: string): DocumentSection[] {
       if ((attachments.at(-1)?.end ?? -1) < note.end) attachments.push(note)
     }
     const uses = [...spansBetween(linkUses, start, end)].filter(inBody)
-    for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
+    for (const note of attachments) {
+      for (const use of spansBetween(linkUses, note.start, note.end)) uses.push(use)
+    }
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
       const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
       const included = (definition: LinkOccurrence) => inBody(definition) ||
@@ -684,16 +700,18 @@ export function sections(markdown: string): DocumentSection[] {
   })
   if (!headings.length) {
     const entire = content(0, markdown.length)
-    return entire.markdown.trim() ? [{ label: 'entire', ...entire }] : []
+    if (entire.markdown.trim()) append({ label: 'entire', ...entire })
+    return output
   }
   const intro = content(0, headings[0].offset)
-  return [
-    ...(intro.markdown.trim() ? [{ label: 'introduction' as const, ...intro }] : []),
-    ...headings.map((item, index) => ({
+  if (intro.markdown.trim()) append({ label: 'introduction', ...intro })
+  for (const [index, item] of headings.entries()) {
+    append({
       ...(item.title ? { title: item.title } : { label: 'untitled' as const }),
       ...content(item.offset, headings[index + 1]?.offset ?? markdown.length),
-    })),
-  ]
+    })
+  }
+  return output
 }
 
 type Json = Record<string, unknown>

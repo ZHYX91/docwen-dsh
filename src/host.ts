@@ -167,8 +167,8 @@ export function routeHandler(tasks: DocumentTasks) {
           await tasks.scope(id, signal)
           const body = parseJSON(await bodyBytes(request, 2048, signal))
           if (action === 'cancel') return json({ ok: tasks.cancel(id, text(body.taskId), true) })
-          await tasks.store.remove(id, text(body.resultId))
-          return json({ ok: true })
+          const cleaned = await tasks.store.remove(id, text(body.resultId))
+          return json({ ok: true, warning: cleaned ? undefined : 'cleanup_pending' })
         }
         if (action !== 'run')
           return json({ error: 'Unknown document operation.' }, 400)
@@ -200,7 +200,7 @@ export function routeHandler(tasks: DocumentTasks) {
       await tasks.scope(id, signal)
       if (action === 'status') {
         const active = await tasks.active(id)
-        return json({ active, resultRevision: await tasks.store.resultRevision(id) })
+        return json({ active, ...await tasks.store.status(id) })
       }
       if (action === 'result') return json((await tasks.store.get(id, text(query.get('resultId')))).result)
       if (!['file', 'archive', 'sections'].includes(action ?? ''))

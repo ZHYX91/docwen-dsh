@@ -30,9 +30,11 @@ interface Connection {
 interface SessionStatus {
   active: Active | null
   resultRevision: string
+  cleanupPending?: boolean
 }
 type ErrorSource = 'results' | 'status' | 'attachments' | 'request'
 interface State {
+  cleanupPending?: boolean
   connection: Connection
   results: Result[]
   resultsCursor?: string
@@ -61,6 +63,7 @@ export function hasUnconfirmedJobs(jobs: Job[]) {
 }
 
 const runConnectionStatuses = new Map([
+  ['docwen_connection_timeout', 504],
   ['docwen_not_found', 404], ['docwen_permission_denied', 403], ['docwen_incompatible', 409], ['docwen_unavailable', 503],
 ])
 export function isRunConnectionIssue(code: string | undefined): boolean {
@@ -232,10 +235,10 @@ export class SessionBinding {
     const generation = ++this.sequence
     const isCurrent = () => !signal.aborted && !this.disposed && generation === this.sequence
     try {
-      const { active, resultRevision } = await json<SessionStatus>(this.url('status'), { signal })
+      const { active, resultRevision, cleanupPending } = await json<SessionStatus>(this.url('status'), { signal })
       if (!isCurrent()) return
       if (typeof resultRevision !== 'string') throw new Error('Missing result revision.')
-      if (active || this.state.active) this.set({ active })
+      if (active || this.state.active || cleanupPending !== this.state.cleanupPending) this.set({ active, cleanupPending })
       this.setError('status')
       if (resultRevision !== this.observedResultRevision && !this.state.running && !this.pendingResultFetches &&
         await this.refreshResults(signal) && isCurrent()) this.observedResultRevision = resultRevision
@@ -259,6 +262,10 @@ export class SessionBinding {
   }
   private acceptResult(result: Result) {
     this.revision++
+    if (result.warnings?.includes('cleanup_pending')) {
+      this.set({ cleanupPending: true })
+      result = { ...result, warnings: result.warnings.filter(warning => warning !== 'cleanup_pending') }
+    }
     // A recovered task can predate the current page, and two tasks can finish in one millisecond.
     const results = this.state.results.filter(r => r.id !== result.id)
     const time = result.created ? Date.parse(result.created) : Number.MIN_SAFE_INTEGER
@@ -382,11 +389,12 @@ export class SessionBinding {
         results: this.state.results.filter(r => r.id !== resultId), resultViews,
         workbench: items.length === draft.items.length ? draft : { ...draft, items, preview },
       })
+      if (data.warning === 'cleanup_pending') this.set({ cleanupPending: true })
       this.setError('request')
     } catch (error) { this.setError('request', requestIssue(error)) }
   }
   private post(action: string, params: unknown) {
-    return json<{ ok: boolean }>(this.url(action), { method: 'POST',
+    return json<{ ok: boolean; warning?: string }>(this.url(action), { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
   dispose() {

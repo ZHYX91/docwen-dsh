@@ -83,6 +83,7 @@ function commandInput(raw: string, attached: readonly AdmittedAttachment[]): Jso
 }
 
 const warningMessages = new Map([
+  ['cleanup_pending', 'Some temporary files remain. Ask the Harness administrator to check the cleanup record.'],
   ['proofread_skipped', 'DocWen saved the file and could not run the requested proofreading checks.'],
   ['saved_with_warnings', 'Open the saved file to check its contents.'],
 ])

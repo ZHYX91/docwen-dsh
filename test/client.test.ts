@@ -236,6 +236,8 @@ test('a lost export and unavailable readback keep the exact attempt until it is 
 
 test('a definite run connection rejection pauses a batch and permits same-ID retry after a fresh check', async t => {
   const cases = [
+    { status: 504, code: 'docwen_connection_timeout', savedOnFailure: true },
+    { status: 504, code: 'docwen_connection_timeout', savedOnFailure: false },
     { status: 503, code: 'docwen_unavailable', savedOnFailure: true },
     { status: 409, code: 'docwen_incompatible', savedOnFailure: true },
     { status: 503, code: 'docwen_unavailable', savedOnFailure: false },
@@ -347,7 +349,7 @@ test('a rejected retry cannot settle an older attempt whose outcome is unknown',
 
 test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
   const replies = [
-    ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],
+    ['task_timeout', 504], ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],
   ] as const
   let attempt = 0
   t.mock.method(globalThis, 'fetch', async (address: string) => {
@@ -357,9 +359,9 @@ test('the task reports a definite busy rejection, an external cancellation, and 
     return Response.json({ code }, { status })
   })
   const binding = new SessionBinding('session')
-  await binding.submit([exportJob('busy'), exportJob('cancelled'), exportJob('saved')])
+  await binding.submit([exportJob('slow'), exportJob('busy'), exportJob('cancelled'), exportJob('saved')])
   assert.deepEqual(binding.snapshot().jobs.map(job => [job.status, job.error]), [
-    ['failed', 'task_busy'], ['cancelled', undefined], ['uncertain', 'result_already_saved'],
+    ['failed', 'task_timeout'], ['failed', 'task_busy'], ['cancelled', undefined], ['uncertain', 'result_already_saved'],
   ])
 })
 test('cancelling uses the running session task ID and prevents every undispatched row', async t => {
@@ -775,7 +777,7 @@ test('deletion clears only the confirmed result’s view, preview and selected f
   let allowed = false
   t.mock.method(globalThis, 'fetch', async (_address: string, init: RequestInit) => {
     assert.deepEqual(JSON.parse(String(init.body)), { resultId: 'one' })
-    return Response.json({ ok: allowed })
+    return Response.json({ ok: allowed, warning: 'cleanup_pending' })
   })
   await binding.remove('one')
   assert.equal(binding.snapshot().resultViews.one.sectionIndex, 3)
@@ -783,6 +785,7 @@ test('deletion clears only the confirmed result’s view, preview and selected f
   assert.equal(binding.snapshot().workbench.preview, first.key)
   allowed = true
   await binding.remove('one')
+  assert.equal(binding.snapshot().cleanupPending, true)
   assert.equal(binding.snapshot().resultViews.one, undefined)
   assert.deepEqual(binding.snapshot().workbench.items, [second, other])
   assert.equal(binding.snapshot().workbench.preview, '')

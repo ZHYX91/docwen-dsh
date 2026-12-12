@@ -177,6 +177,7 @@ function ExportAction({ binding, locale, messageId }: Scope & { messageId: strin
         {state.connection.status !== 'ready' && <ConnectionNotice connection={state.connection}
           retry={() => void binding.refreshCatalog(true)} t={t}/>}
         {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
+        {state.cleanupPending && <p role="status">{issueMessage('cleanup_pending', t)}</p>}
         {retryable.length > 0 && <div>
           {unconfirmed.length > 0 && <p role="status">{unconfirmedTaskMessage(t)}</p>}
           <ul>{retryable.map(task => <li key={task.taskId}>{task.label}{' '}
@@ -318,6 +319,7 @@ function Panel({ binding, locale, inputActions }: View) {
     <ClientStyles/>
     <ConnectionNotice connection={state.connection} retry={() => void binding.refreshCatalog(true)} t={t}/>
     {state.error && <p role="alert">{issueMessage(state.error, t)}</p>}
+    {state.cleanupPending && <p role="status">{issueMessage('cleanup_pending', t)}</p>}
     <div className="docwen-dsh-actions">
       {(showWorkbench || hasDocument) && <button type="button" onClick={() => {
         setSelectingSection(true)

@@ -48,13 +48,15 @@ Unfinished options stay with the current conversation when the panel is closed o
 
 ## Limits and saved files
 
-Each request accepts up to 64 input files, including any images the plugin adds from Markdown links. Inputs are limited to 32 MiB per file and 96 MiB in total. The output can be up to 96 MiB per file and per result group. The 32 MiB per-file input limit also applies when reusing a saved result. Previews are limited to 2 MiB. Longer replies can still be exported. The combined reply text and its linked images share the input limits. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
+Each request accepts up to 64 input files, including any images the plugin adds from Markdown links. Inputs are limited to 32 MiB per file and 96 MiB in total. The output can be up to 96 MiB per file and per result group. The 32 MiB per-file input limit also applies when reusing a saved result. Previews are limited to 2 MiB. Section previews also count the full response, including shared notes repeated in each section and any separate draft text. Longer replies can still be exported. The combined reply text and its linked images share the input limits. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
 
 Saved results appear newest first by creation time. Ties are sorted by result ID in descending order. Results without a recorded time appear last, also by descending ID. The last eight characters of the result ID help distinguish identical filenames. Restoring a folder does not change this order.
 
 The plugin opens results saved by 0.1.0 and 0.1.1 without rewriting their manifests. Results live in `docwen-dsh` under the Harness home directory (`DSH_HOME`, usually `~/.dsh`). Stop Harness before backing up or restoring the entire folder, including its permissions. Before restoring, save the current folder separately to preserve newer results. Put the backup back in its original location and reopen the panel in the original conversation. The plugin rebuilds the index from the manifests. Check the filenames, result IDs and downloads. If a result will not open, keep the original and check that the backup includes both `result.json` and `files`.
 
 After restarting the browser, select local files again. Closing a live session or unloading the plugin cancels its active work. When DocWen is still stopping, wait for the previous task to finish stopping before starting another. Saved files remain available through the panel until you remove them.
+
+If temporary files remain, a completed save or deletion still stands. Ask the Harness administrator to check `docwen-dsh/<session hash>/.cleanup-*.json` in the DSH data directory. Each record identifies the task or result, the relative directory name and the directory identity. Before reclaiming that directory and archiving the record, verify its identity, check for links and active use, and confirm that the original process has exited. A workspace with an unconfirmed exit contains `.awaiting-exit.json`. Leave it in place.
 
 ## Find or remove an older result
 
