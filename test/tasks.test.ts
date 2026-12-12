@@ -2,7 +2,7 @@ import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -1514,7 +1514,7 @@ for (const [extension, media, kind, role, preferred] of [
   ['png', 'image/png', 'resource', 'image', false],
 ] as const) {
   test(`native delivery includes ordered ${extension} peers (preferred second: ${preferred})`, async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-peer-delivery-'))
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-peer-delivery-')))
     const { service } = harness(root, 'ok')
     const signal = new AbortController().signal
     try {

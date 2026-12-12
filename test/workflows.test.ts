@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -241,7 +241,7 @@ test('reply images use the shared input limits for metadata, aggregate bytes and
 })
 
 test('collects a Markdown bundle with relative media and detects tampering before serving it', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-bundle-'))
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-bundle-')))
   const signal = new AbortController().signal
   const staging = path.join(root, 'engine')
   const output = path.join(root, 'result')

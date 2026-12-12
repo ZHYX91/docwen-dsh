@@ -1,6 +1,6 @@
 import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -101,7 +101,7 @@ test('discovers all resource catalogs through a negotiated session', async () =>
 })
 
 test('runs a discovered limited capability and preserves input order, public options and progress', async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'docwen-snap-'))
+  const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-snap-')))
   try {
     const pdfs = await Promise.all(['z.pdf', 'a.pdf'].map(name => snapshot(tmp, Buffer.from(name), name, 'application/pdf', 'source', 'resource')))
     const progress: number[] = []
@@ -258,7 +258,7 @@ test('validates the 96 MiB output budget independently of the 32 MiB input limit
 })
 
 test('preserves every ordered resource entry, physical-page relation and nested file even without a preferred entry', async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'docwen-graph-'))
+  const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-graph-')))
   try {
     const staging = path.join(tmp, 'engine')
     const output = path.join(tmp, 'files')
