@@ -1,0 +1,19 @@
+name: Question
+description: Ask how to install or use DocWen in DeepSeek Harness
+title: "[Question] "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use the [private reporting form](https://github.com/ZHYX91/docwen-dsh/security/advisories/new) for sensitive concerns or vulnerabilities. Remove document contents, conversations, paths, configuration, credentials and personal data.
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to do?
+      description: Tell us where you got stuck and what you have tried.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions, if known
+      description: Plugin, DeepSeek Harness, DocWen and operating system

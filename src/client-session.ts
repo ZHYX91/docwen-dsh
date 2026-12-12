@@ -30,9 +30,12 @@ interface Connection {
 interface SessionStatus {
   active: Active | null
   resultRevision: string
+  cleanupPending?: boolean
 }
 type ErrorSource = 'results' | 'status' | 'attachments' | 'request'
 interface State {
+  deleting?: string
+  cleanupPending?: boolean
   connection: Connection
   results: Result[]
   resultsCursor?: string
@@ -61,26 +64,43 @@ export function hasUnconfirmedJobs(jobs: Job[]) {
 }
 
 const runConnectionStatuses = new Map([
+  ['docwen_connection_timeout', 504],
   ['docwen_not_found', 404], ['docwen_permission_denied', 403], ['docwen_incompatible', 409], ['docwen_unavailable', 503],
 ])
 export function isRunConnectionIssue(code: string | undefined): boolean {
   return code !== undefined && runConnectionStatuses.has(code)
 }
 
-function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job {
-  // Retrying only needs input bytes for failed rows. Finished rows keep their display metadata.
-  const intent = job.intent.action === 'process' ? { ...job.intent, inputs: [] } : job.intent
-  return { ...job, intent, status, resultId }
+// A list can also contain an unavailable placeholder for a damaged manifest.
+function hasPrimary(result: Result) {
+  return typeof result.primary === 'string' && !!result.primary && Array.isArray(result.files) &&
+    result.files.some(file => file?.id === result.primary &&
+      typeof file.path === 'string' && !!file.path && typeof file.media === 'string' && !!file.media &&
+      Number.isSafeInteger(file.bytes) && file.bytes >= 0 && typeof file.sha256 === 'string' &&
+      /^[a-f0-9]{64}$/iu.test(file.sha256))
 }
 
-// The list endpoint orders cursors by publication time, then by result ID.
+function reconcile(jobs: Job[], results: Result[]) {
+  return jobs.map(job => {
+    if ((job.status !== 'uncertain' && job.status !== 'dismissed') || !job.taskId) return job
+    return results.some(result => result.id === job.taskId && hasPrimary(result)) ? finish(job, 'done', job.taskId) : job
+  })
+}
+
+function finish(job: Job, status: 'done' | 'cancelled' | 'dismissed', resultId?: string): Job {
+  // Only retryable jobs need to keep their input bytes.
+  const intent = job.intent.action === 'process' ? { ...job.intent, inputs: [] } : job.intent
+  return { ...job, intent, status, resultId, error: undefined }
+}
+
+// The list endpoint orders cursors by creation time, then by result ID.
 function cursorReached(next: string, end: string) {
   if (next === end) return true
   const [nextTime, nextId] = next.split(':')
   const [endTime, endId] = end.split(':')
   if (!nextTime || !endTime || !nextId || !endId) return false
   return Number(nextTime) < Number(endTime) ||
-    (nextTime === endTime && nextId.localeCompare(endId) <= 0)
+    (nextTime === endTime && nextId <= endId)
 }
 
 export class SessionBinding {
@@ -181,7 +201,7 @@ export class SessionBinding {
       // inserts that cross page boundaries leave one continuous list.
       if (before) this.olderPagesLoaded = true
       else if (!results.length) this.olderPagesLoaded = false
-      this.set({ results, resultsCursor: next })
+      this.set({ results, resultsCursor: next, jobs: reconcile(this.state.jobs, results) })
       this.setError('results')
       return true
     } catch (error) {
@@ -232,10 +252,10 @@ export class SessionBinding {
     const generation = ++this.sequence
     const isCurrent = () => !signal.aborted && !this.disposed && generation === this.sequence
     try {
-      const { active, resultRevision } = await json<SessionStatus>(this.url('status'), { signal })
+      const { active, resultRevision, cleanupPending } = await json<SessionStatus>(this.url('status'), { signal })
       if (!isCurrent()) return
       if (typeof resultRevision !== 'string') throw new Error('Missing result revision.')
-      if (active || this.state.active) this.set({ active })
+      if (active || this.state.active || cleanupPending !== this.state.cleanupPending) this.set({ active, cleanupPending })
       this.setError('status')
       if (resultRevision !== this.observedResultRevision && !this.state.running && !this.pendingResultFetches &&
         await this.refreshResults(signal) && isCurrent()) this.observedResultRevision = resultRevision
@@ -254,20 +274,37 @@ export class SessionBinding {
       const saved = await json<Result>(this.url('result', { resultId: taskId }), {
         signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
       })
-      if (!signal.aborted && saved?.id === taskId) return saved
+      if (!signal.aborted && saved?.id === taskId && hasPrimary(saved)) return saved
     } catch { /* A missing or unavailable result does not prove the task failed. */ }
   }
   private acceptResult(result: Result) {
     this.revision++
-    this.set({ results: [result, ...this.state.results.filter(r => r.id !== result.id)] })
+    if (result.warnings?.includes('cleanup_pending')) {
+      this.set({ cleanupPending: true })
+      result = { ...result, warnings: result.warnings.filter(warning => warning !== 'cleanup_pending') }
+    }
+    // A recovered task can predate the current page, and two tasks can finish in one millisecond.
+    const results = this.state.results.filter(r => r.id !== result.id)
+    const time = result.created ? Date.parse(result.created) : Number.MIN_SAFE_INTEGER
+    const position = results.findIndex(other => {
+      const otherTime = other.created ? Date.parse(other.created) : Number.MIN_SAFE_INTEGER
+      return otherTime < time || (otherTime === time && other.id < result.id)
+    })
+    results.splice(position === -1 ? results.length : position, 0, result)
+    this.set({ results })
   }
   submit = async (jobs: Job[]) => {
     if (hasUnconfirmedJobs(this.state.jobs)) return
     await this.runJobs(jobs)
   }
+  stopChecking(taskId: string) {
+    if (this.state.running || this.state.active || this.state.deleting) return
+    this.set({ jobs: this.state.jobs.map(job =>
+      job.status === 'uncertain' && job.taskId === taskId ? finish(job, 'dismissed') : job) })
+  }
   retry = (taskId?: string) => this.runJobs(this.state.jobs, true, taskId)
   private async runJobs(jobs: Job[], retry = false, retryId?: string) {
-    if (this.disposed || this.state.running || this.state.active ||
+    if (this.disposed || this.state.running || this.state.active || (retry && this.state.deleting) ||
         this.state.connection.status === 'failed' || this.state.connection.status === 'checking') return
     const eligible = (job: Job) => (retryId === undefined || retryId === job.taskId) &&
       (job.status === 'queued' || (retry && (job.status === 'failed' || job.status === 'uncertain')))
@@ -292,6 +329,8 @@ export class SessionBinding {
           // Read back the exact attempt before a manual retry. If the result appears
           // between this lookup and the POST, the host also fences the same ID.
           let result = previousId ? await this.savedResult(taskId, signal) : undefined
+          // A list refresh can finish while the direct lookup is in flight.
+          if (!result && previousId) result = this.state.results.find(row => row.id === previousId && hasPrimary(row))
           if (!result && this.state.stopping) {
             queue[index] = cancelledBeforeDispatch()
             continue
@@ -304,7 +343,7 @@ export class SessionBinding {
               method: 'POST', headers: multipart ? { 'x-docwen-dsh': '1' } : { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
               body, signal,
             })
-            if (result?.id !== taskId) throw new Error('DocWen returned an unexpected task result.')
+            if (result?.id !== taskId || !hasPrimary(result)) throw new Error('DocWen returned an unexpected task result.')
           }
           this.acceptResult(result)
           queue[index] = finish(queue[index], 'done', taskId)
@@ -315,14 +354,16 @@ export class SessionBinding {
           if (saved) {
             this.acceptResult(saved)
             queue[index] = finish(queue[index], 'done', taskId)
+          } else if (beforeRetry.status === 'uncertain') {
+            // Even a definite rejection or cancellation can precede the host's saved-ID
+            // check. Only a matching result confirms the outcome of the earlier POST.
+            queue[index] = { ...beforeRetry, error: 'result_unconfirmed' }
           } else if (error instanceof HttpFailure && error.code === 'request_cancelled') {
             queue[index] = finish(queue[index], 'cancelled')
           } else {
-            // A rejected retry does not resolve an earlier attempt whose outcome was unknown.
-            const rejected = connectionIssue ? beforeRetry.status !== 'uncertain' : error instanceof HttpFailure && (
+            const rejected = !!connectionIssue || error instanceof HttpFailure && (
               [400, 403, 404, 413, 422].includes(error.status) ||
-              error.code === 'task_timeout' ||
-              (error.code === 'task_busy' && beforeRetry.status !== 'uncertain')
+              error.code === 'task_timeout' || error.code === 'task_busy'
             )
             queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
               error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }
@@ -339,7 +380,7 @@ export class SessionBinding {
           this.set({ busyId: undefined, active: null, jobs: [...queue] })
         }
       }
-    } finally { this.set({ running: false, stopping: false, jobs: [...queue] }) }
+    } finally { this.set({ running: false, stopping: false, jobs: reconcile(queue, this.state.results) }) }
   }
   cancel = async () => {
     const taskId = this.state.busyId ?? this.state.active?.id
@@ -361,18 +402,29 @@ export class SessionBinding {
     finally { if (!this.state.running) this.set({ stopping: false }) }
   }
   async remove(resultId: string) {
+    if (this.state.running || this.state.deleting) return
+    this.set({ deleting: resultId })
     try {
       const data = await this.post('delete', { resultId })
       if (!data.ok) throw new Error('DocWen HTTP: delete failed.')
       this.revision++
       const resultViews = { ...this.state.resultViews }
       delete resultViews[resultId]
-      this.set({ results: this.state.results.filter(r => r.id !== resultId), resultViews })
+      const draft = this.state.workbench
+      const items = draft.items.filter(item => item.source.kind !== 'result' || item.source.resultId !== resultId)
+      const preview = items.some(item => item.key === draft.preview) ? draft.preview : ''
+      this.set({
+        results: this.state.results.filter(r => r.id !== resultId), resultViews,
+        jobs: this.state.jobs.filter(job => job.taskId !== resultId),
+        workbench: items.length === draft.items.length ? draft : { ...draft, items, preview },
+      })
+      if (data.warning === 'cleanup_pending') this.set({ cleanupPending: true })
       this.setError('request')
     } catch (error) { this.setError('request', requestIssue(error)) }
+    finally { this.set({ deleting: undefined }) }
   }
   private post(action: string, params: unknown) {
-    return json<{ ok: boolean }>(this.url(action), { method: 'POST',
+    return json<{ ok: boolean; warning?: string }>(this.url(action), { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-docwen-dsh': '1' }, body: JSON.stringify(params), signal: this.lifecycle.signal })
   }
   dispose() {

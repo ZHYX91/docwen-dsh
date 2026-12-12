@@ -1,5 +1,6 @@
+import { addAbortListener } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import {
   collectBundle,
@@ -8,6 +9,7 @@ import {
   IMAGE_MEDIA,
   IMAGE_TYPES,
   imageTargets,
+  linkedImageTargets,
   markdownImages,
   isPortablePath,
   isolateReplyMarkdown,
@@ -35,12 +37,8 @@ import {
 import {
   assignInputs,
   available,
-  layoutPlan,
   mediaFor,
-  MIXED,
-  PDF,
   bindImagePaths,
-  withLayoutMerge,
   type Json,
   type Source,
 } from './inputs.js'
@@ -62,7 +60,7 @@ import { DocWenIssue, documentIssue, permissionDenied, type IssueCode } from './
 import { isRelativeWorkspacePath, parseTaskRequest, type TaskRequest } from './task-request.js'
 import { MAX_FILES_PER_TASK, MAX_PREVIEW } from './limits.js'
 import { markdownDownloadNotice } from './result-links.js'
-import { ResultStore, sessionKey, uuid } from './result-store.js'
+import { ResultStore, sessionKey, uuid, type PrivateDirectory } from './result-store.js'
 import type { StagedUpload } from './uploads.js'
 
 export interface TaskPorts {
@@ -98,10 +96,17 @@ function executableIssue(error: unknown, fallback: IssueCode) {
 const TASK_DEADLINE_MS = 5 * 60_000
 const MAX_CANCELLED_TASKS = 256
 
+// A plugin instance can be disposed before the host can prove that its child
+// exited. A replacement instance in this host must inherit the same owners.
+type PendingExit = { home: string; session: string; id: string; error: UnconfirmedExit; folders: PrivateDirectory[] }
+const pendingExits = new Set<PendingExit>()
+
 export class DocumentTasks {
   private running = new Map<string, Operation>()
   private cancelledTasks = new Map<string, number>()
-  private awaitingExit = new Set<{ session: string; id: string; error: UnconfirmedExit; work?: string }>()
+  private get awaitingExit() {
+    return [...pendingExits].filter(pending => pending.home === this.store.home)
+  }
   private closing = new AbortController()
   private catalogs = new Map<string, { at: number; value: MachineCatalog }>()
   private probes = new Map<Promise<MachineCatalog>, { session: string; control: AbortController }>()
@@ -118,12 +123,24 @@ export class DocumentTasks {
     if (!scope || scope.sessionId !== id) throw new DocWenIssue('session_unavailable')
     return scope
   }
-  private async events(id: string) {
-    const session = await this.ports.sessionQuery.readSession(id)
-    if (!session) throw new DocWenIssue('session_unavailable')
-    return session.events
+  private async events(id: string, caller: AbortSignal) {
+    const signal = AbortSignal.any([caller, this.closing.signal])
+    signal.throwIfAborted()
+    // The host cannot cancel a history read. Stop waiting but observe any late rejection.
+    const read = this.ports.sessionQuery.readSession(id)
+    let abort!: () => void
+    const stopped = new Promise<never>((_, reject) => { abort = () => reject(signal.reason) })
+    const listener = addAbortListener(signal, abort)
+    try {
+      const session = await Promise.race([read, stopped])
+      signal.throwIfAborted()
+      if (!session) throw new DocWenIssue('session_unavailable')
+      return session.events
+    } finally {
+      listener[Symbol.dispose]()
+    }
   }
-  private async child(cwd: string, signal: AbortSignal) {
+  private async launcher(cwd: string, signal: AbortSignal) {
     let bin: string
     try {
       bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
@@ -132,25 +149,24 @@ export class DocumentTasks {
       throw executableIssue(error, 'docwen_not_found')
     }
     signal.throwIfAborted()
-    try {
+    return () => {
+      signal.throwIfAborted()
       return this.ports.subprocess.spawn({
         argv: [bin, 'serve', '--stdio'],
         cwd,
         graceMs: 3000,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       })
-    } catch (error) {
-      signal.throwIfAborted()
-      throw executableIssue(error, 'docwen_unavailable')
     }
   }
   async catalog(id: string, caller: AbortSignal) {
     const control = new AbortController()
+    const until = performance.now() + 60_000
     const deadline = AbortSignal.timeout(60_000)
     const signal = AbortSignal.any([caller, control.signal, this.closing.signal, deadline])
     signal.throwIfAborted()
     if (this.probes.size >= 4) throw new Busy('DocWen is checking other installations. Try again shortly.')
-    const probe = this.probeCatalog(id, signal)
+    const probe = this.probeCatalog(id, signal, until)
     this.probes.set(probe, { session: id, control })
     try {
       return await probe
@@ -163,23 +179,23 @@ export class DocumentTasks {
     }
   }
 
-  private async probeCatalog(id: string, signal: AbortSignal) {
+  private async probeCatalog(id: string, signal: AbortSignal, until: number) {
     await this.scope(id, signal)
-    if (this.awaitingExit.size) await this.confirmExits()
+    if (this.awaitingExit.length) await this.confirmExits()
     signal.throwIfAborted()
     const pending = this.pendingFor(id)
     if (pending) throw pending.error
     // This probe already owns one slot, including while its session scope is being checked.
-    if (this.probes.size + this.awaitingExit.size > 4)
+    if (this.probes.size + this.awaitingExit.length > 4)
       throw new Busy('DocWen is checking other installations. Try again shortly.')
     try {
-      const value = await discoverMachine(await this.child(await this.store.root(id, true), signal), signal)
+      const value = await discoverMachine(await this.launcher(await this.store.root(id, true), signal), signal, until)
       this.remember(id, value)
-      return withLayoutMerge(value)
+      return value
     } catch (error) {
       // A catalog probe has no private task staging to remove.
       if (error instanceof UnconfirmedExit) {
-        this.awaitingExit.add({ session: id, id: randomUUID(), error })
+        pendingExits.add({ home: this.store.home, session: id, id: randomUUID(), error, folders: [] })
         throw error
       }
       signal.throwIfAborted()
@@ -198,7 +214,7 @@ export class DocumentTasks {
   }
   private async replyMarkdown(id: string, messageId: string, signal: AbortSignal) {
     await this.scope(id, signal)
-    const events = await this.events(id)
+    const events = await this.events(id, signal)
     signal.throwIfAborted()
     return completedReply(events, messageId).markdown
   }
@@ -214,7 +230,7 @@ export class DocumentTasks {
   }
   async attachments(id: string, signal: AbortSignal) {
     await this.scope(id, signal)
-    return visibleAttachments(await this.events(id)).map((item) => {
+    return visibleAttachments(await this.events(id, signal)).map((item) => {
       const name = attachmentName(item.attachment)
       const bytes = item.attachment.bytes
       const media = typeof item.attachment.mediaType === 'string' ? item.attachment.mediaType : 'application/octet-stream'
@@ -227,13 +243,14 @@ export class DocumentTasks {
     })
   }
   private pendingFor(session: string) {
-    return [...this.awaitingExit].find(pending => pending.session === session)
+    return this.awaitingExit.find(pending => pending.session === session)
   }
   private async confirmExits(session?: string) {
-    await Promise.all([...this.awaitingExit].map(async pending => {
+    await Promise.all(this.awaitingExit.map(async pending => {
       if (session !== undefined && pending.session !== session) return
-      if (await pending.error.confirm() && this.awaitingExit.delete(pending) && pending.work)
-        await rm(pending.work, { recursive: true, force: true }).catch(() => undefined)
+      if (await pending.error.confirm() && pendingExits.delete(pending)) {
+        for (const folder of pending.folders) await this.store.release(pending.session, pending.id, folder)
+      }
     }))
   }
   async active(id: string) {
@@ -311,16 +328,17 @@ export class DocumentTasks {
     admitted: readonly AdmittedAttachment[] = [],
   ): Promise<Result> {
     if (!sessionKey.test(id) || !uuid.test(taskId)) throw new Error('Invalid document task identity.')
-    if (this.awaitingExit.size) await this.confirmExits()
+    if (this.awaitingExit.length) await this.confirmExits()
     caller.throwIfAborted()
     this.closing.signal.throwIfAborted()
     if ((this.cancelledTasks.get(id + ':' + taskId.toLowerCase()) ?? 0) > Date.now()) throw new DocWenIssue('request_cancelled')
     const pending = this.pendingFor(id)
     if (pending) throw pending.error
     if (this.running.has(id)) throw new Busy('This conversation already has a running document task.')
-    if (this.running.size + this.awaitingExit.size >= 4)
+    if (this.running.size + this.awaitingExit.length >= 4)
       throw new Busy('DocWen is busy. Try again after another task finishes.')
     const control = new AbortController()
+    const until = performance.now() + TASK_DEADLINE_MS
     const deadline = AbortSignal.timeout(TASK_DEADLINE_MS)
     const signal = AbortSignal.any([
       caller,
@@ -331,9 +349,13 @@ export class DocumentTasks {
     const done = this.scope(id, signal).then(async (scope) => {
       if (await this.store.exists(id, taskId))
         throw new DocWenIssue('result_already_saved')
-      let uploadRoot: Promise<string> | undefined
+      let uploadRoot: Promise<PrivateDirectory> | undefined
+      let work: PrivateDirectory | undefined
+      let unconfirmed: UnconfirmedExit | undefined
+      let saved: Result | undefined
       try {
-        const { intent, uploads } = await open(signal, () => uploadRoot ??= this.store.staging(id))
+        const { intent, uploads } = await open(signal, async () =>
+          (await (uploadRoot ??= this.store.reserve(id, taskId))).path)
         signal.throwIfAborted()
         const request = parseTaskRequest(intent, uploads !== undefined)
         if (uploads) {
@@ -345,21 +367,38 @@ export class DocumentTasks {
             throw new DocWenIssue('invalid_request', 'Each uploaded file must match one file selection.')
           }
         }
-        return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, (n) => {
+        work = await this.store.reserve(id, taskId)
+        saved = await this.execute(id, taskId, work.path, scope, request, uploads ?? new Map(), admitted, signal, until, (n) => {
           const task = this.running.get(id)
           if (task) task.progress = Math.max(task.progress, Math.min(99, n))
         })
+        return saved
+      } catch (error) {
+        if (error instanceof UnconfirmedExit) unconfirmed = error
+        throw error
       } finally {
-        const directory = await uploadRoot?.catch(() => undefined)
-        if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+        const upload = await uploadRoot?.catch(() => undefined)
+        const folders = [work, upload].filter(folder => folder !== undefined)
+        if (unconfirmed) {
+          for (const folder of folders) await this.store.record(id, taskId, folder, 'awaiting_exit')
+          pendingExits.add({ home: this.store.home, session: id, id: taskId, error: unconfirmed, folders })
+        } else {
+          let cleaned = true
+          for (const folder of folders) if (!await this.store.release(id, taskId, folder)) cleaned = false
+          // This is a warning about the operation, not part of the saved artifact.
+          if (!cleaned && saved) saved.warnings.push('cleanup_pending')
+        }
       }
     })
     this.running.set(id, { id: taskId, progress: 0, control, done })
     try {
       return await done
     } catch (error) {
-      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
-        throw new DocWenIssue('task_timeout')
+      if (error instanceof UnconfirmedExit) throw error
+      // Node streams wrap a task cancellation in AbortError. The HTTP caller may
+      // still be connected because the cancellation came from a separate POST.
+      if (signal.reason instanceof DocWenIssue && signal.reason.code === 'request_cancelled') throw signal.reason
+      if (deadline.aborted && signal.reason === deadline.reason) throw new DocWenIssue('task_timeout')
       throw error
     } finally {
       this.running.delete(id)
@@ -458,7 +497,7 @@ export class DocumentTasks {
   async previewSource(id: string, desc: Json, signal: AbortSignal) {
     if (!['workspace', 'attachment'].includes(String(desc.kind))) throw new Error('Invalid preview source.')
     const scope = await this.scope(id, signal)
-    const items = desc.kind === 'attachment' ? visibleAttachments(await this.events(id)) : []
+    const items = desc.kind === 'attachment' ? visibleAttachments(await this.events(id, signal)) : []
     try {
       return await this.loadSource(scope, desc, new Map(), items, signal, MAX_PREVIEW)
     } catch (error) {
@@ -476,7 +515,7 @@ export class DocumentTasks {
       new Set(ids).size !== ids.length
     )
       throw new Error('Choose one or more distinct completed replies.')
-    const events = await this.events(id)
+    const events = await this.events(id, signal)
     const replies = ids.map(messageId => completedReply(events, messageId))
     const separator = '\n\n---\n\n'
     const separatorBytes = (replies.length - 1) * Buffer.byteLength(separator)
@@ -531,7 +570,7 @@ export class DocumentTasks {
     const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(source.bytes)
     const references = markdownImages(markdown)
     if (!references.length) return
-    const targets = imageTargets(markdown, references)
+    const targets = linkedImageTargets(markdown, references)
     const desc = descriptors[index]
     const images = sources.filter(s => s !== source && IMAGE_MEDIA.has(s.media))
     const unplacedWorkspace = images.filter(s => s.logicalPath === undefined && s.workspaceIdentity !== undefined)
@@ -619,174 +658,97 @@ export class DocumentTasks {
   private async execute(
     id: string,
     taskId: string,
+    work: string,
     scope: Scope,
     intent: TaskRequest,
     uploads: Map<string, StagedUpload>,
     admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
+    until: number,
     progress: (n: number) => void,
   ): Promise<Result> {
     const action = intent.action
     if (action !== 'export' && action !== 'process') throw new Error('Choose an export or file operation.')
     const capId = action === 'export' ? EXPORT : text(intent.capabilityId)
     const options = { ...intent.options }
-    const work = await this.store.staging(id)
-    let clean = true
-    try {
-      // This cache avoids a second process for each batch row. Every real stage still negotiates
-      // and checks its live route and options on the same connection as task/plan and task/execute.
-      const cached = this.catalogs.get(id)
-      const catalog =
-        cached && Date.now() - cached.at < 30_000
-          ? cached.value
-          : await discoverMachine(await this.child(work, signal), signal)
-      if (catalog !== cached?.value) this.remember(id, catalog)
-      const cap =
-        capId === MIXED
-          ? undefined
-          : catalog.capabilities.find((c) => c.capability_id === capId && available(c))
-      if (!cap && capId !== MIXED) throw new DocWenIssue('unsupported_operation')
-      let sources: Source[], label: string
-      if (Object.hasOwn(options, 'markdown_resource_bindings'))
-        throw new DocWenIssue('invalid_request', 'Choose the images linked in the Markdown document.')
-      if (action === 'export') {
-        const exportData = await this.replySources(id, scope, intent.messageIds, signal)
-        sources = exportData.sources
-        if (exportData.bindings) options.markdown_resource_bindings = exportData.bindings
-        label = (intent.messageIds).length === 1 ? 'Conversation reply' : 'Conversation replies'
-      } else {
-        const raw = intent.sources
-        const refs = raw.some((s) => s.kind === 'attachment')
-          ? [...admitted, ...visibleAttachments(await this.events(id))]
-          : []
-        sources = []
-        let total = 0
-        for (const desc of raw) {
-          const source = await this.loadSource(
-            scope,
-            desc,
-            uploads,
-            refs,
-            signal,
-            Math.min(MAX_DOCUMENT, MAX_RESULT - total),
-          )
-          total += source.bytes.length
-          sources.push(source)
-        }
-        if (capId === EXPORT) {
-          const bindings = await this.markdownSources(scope, raw, sources, signal)
-          if (bindings) options.markdown_resource_bindings = bindings
-        }
-        label = raw.length === 1 ? sources[0].name : `${sources[0].name} (+${sources.length - 1})`
-      }
-      const plan =
-        capId === MIXED
-          ? layoutPlan(
-              catalog.capabilities,
-              sources.map((s) => s.media),
-            )
-          : undefined
-      const finalCap = cap ?? plan!.merge
-      const steps = (plan?.converters.filter(Boolean).length ?? 0) + 1
-      let step = 0
-      const perform = async (
-        c: Json,
-        files: Source[],
-        opts: Json,
-        expected: string | undefined,
-        publish: boolean,
-      ) => {
-        signal.throwIfAborted()
-        const root = path.join(work, 'step-' + step),
-          inputsDir = path.join(root, 'input'),
-          staging = path.join(root, 'engine')
-        const output = path.join(work, publish ? 'result' : `intermediate-${step}`)
-        await Promise.all([
-          mkdir(inputsDir, { recursive: true }),
-          mkdir(staging, { recursive: true }),
-          mkdir(path.join(output, 'files'), { recursive: true }),
-        ])
-        const slots = assignInputs(c, files)
-        const inputs: Input[] = []
-        for (const [index, src] of files.entries()) {
-          signal.throwIfAborted()
-          const slot = slots[index]
-          inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
-        }
-        const terminal = await runMachine(
-          await this.child(root, signal),
-          text(c.capability_id),
-          inputs,
-          staging,
-          opts,
+    // This cache avoids a second process for each batch row. Every real stage still negotiates
+    // and checks its live route and options on the same connection as task/plan and task/execute.
+    const cached = this.catalogs.get(id)
+    const catalog =
+      cached && Date.now() - cached.at < 30_000
+        ? cached.value
+        : await discoverMachine(await this.launcher(work, signal), signal, until)
+    if (catalog !== cached?.value) this.remember(id, catalog)
+    const cap = catalog.capabilities.find(c => c.capability_id === capId && available(c))
+    if (!cap) throw new DocWenIssue('unsupported_operation')
+    let sources: Source[], label: string
+    if (Object.hasOwn(options, 'markdown_resource_bindings'))
+      throw new DocWenIssue('invalid_request', 'Choose the images linked in the Markdown document.')
+    if (action === 'export') {
+      const exportData = await this.replySources(id, scope, intent.messageIds, signal)
+      sources = exportData.sources
+      if (exportData.bindings) options.markdown_resource_bindings = exportData.bindings
+      label = (intent.messageIds).length === 1 ? 'Conversation reply' : 'Conversation replies'
+    } else {
+      const raw = intent.sources
+      const refs = raw.some((s) => s.kind === 'attachment')
+        ? [...admitted, ...visibleAttachments(await this.events(id, signal))]
+        : []
+      sources = []
+      let total = 0
+      for (const desc of raw) {
+        const source = await this.loadSource(
+          scope,
+          desc,
+          uploads,
+          refs,
           signal,
-          (percent) => progress(Math.floor((step * 100 + percent) / steps)),
+          Math.min(MAX_DOCUMENT, MAX_RESULT - total),
         )
-        const collected = await collectBundle(
-          terminal.bundle,
-          terminal.taskId,
-          staging,
-          path.join(output, 'files'),
-          expected,
-          signal,
-        )
-        step++
-        return {
-          collected,
-          output,
-          warnings: terminal.diagnostics.flatMap((diagnostic) => {
-            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
-              return ['proofread_skipped']
-            return diagnostic.severity === 'warning' ? ['saved_with_warnings'] : []
-          }),
-        }
+        total += source.bytes.length
+        sources.push(source)
       }
-      const warnings: string[] = []
-      if (plan) {
-        for (const [index, converter] of plan.converters.entries()) {
-          if (!converter) continue
-          const {
-            collected,
-            output,
-            warnings: stageWarnings,
-          } = await perform(converter, [sources[index]], {}, PDF, false)
-          if (collected.files.length !== 1 || collected.files[0].media !== PDF)
-            throw new Error('A layout conversion returned an unexpected result.')
-          const otherBytes = sources.reduce((sum, source, i) => i === index ? sum : sum + source.bytes.length, 0)
-          const limit = Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)
-          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal, limit)
-          sources[index] = { name: `layout-${index + 1}.pdf`, bytes, media: PDF }
-          warnings.push(...stageWarnings)
-        }
+      if (capId === EXPORT) {
+        const bindings = await this.markdownSources(scope, raw, sources, signal)
+        if (bindings) options.markdown_resource_bindings = bindings
       }
-      const {
-        collected,
-        output,
-        warnings: finalWarnings,
-      } = await perform(
-        finalCap,
-        sources,
-        options,
-        capId === EXPORT ? DOCX : capId === IMPORT ? MARKDOWN : undefined,
-        true,
-      )
-      const result: Result = {
-        ...collected,
-        id: taskId,
-        label,
-        created: new Date().toISOString(),
-        warnings: [...new Set([...warnings, ...finalWarnings])],
-      }
-      await this.store.publish(id, output, result, signal)
-      return result
-    } catch (error) {
-      if (error instanceof UnconfirmedExit) {
-        clean = false
-        this.awaitingExit.add({ session: id, id: taskId, error, work })
-      }
-      throw error
-    } finally {
-      if (clean) await rm(work, { recursive: true, force: true }).catch(() => undefined)
+      label = raw.length === 1 ? sources[0].name : `${sources[0].name} (+${sources.length - 1})`
     }
+    // Only publish after clean EOF and owner confirmation.
+    const warnings = new Set<string>()
+    const authorize = async (control: AbortSignal) => {
+      const current = await this.scope(id, control)
+      if (current.workspaceRoot !== scope.workspaceRoot) throw new DocWenIssue('session_unavailable')
+    }
+    const terminal = await runMachine(await this.launcher(work, signal), signal, until, authorize, async run => {
+      const inputsDir = path.join(work, 'input'), staging = path.join(work, 'engine')
+      await mkdir(inputsDir, { mode: 0o700 })
+      await mkdir(staging, { mode: 0o700 })
+      const slots = assignInputs(cap, sources)
+      const inputs: Input[] = []
+      for (const [index, src] of sources.entries()) {
+        signal.throwIfAborted()
+        const slot = slots[index]
+        inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
+      }
+      return run(capId, inputs, staging, options, sources.map(file => file.bytes), progress)
+    })
+    for (const diagnostic of terminal.diagnostics) {
+      if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
+        warnings.add('proofread_skipped')
+      else if (diagnostic.severity === 'warning') warnings.add('saved_with_warnings')
+    }
+    signal.throwIfAborted()
+    const output = path.join(work, 'result')
+    await mkdir(output, { mode: 0o700 })
+    const destination = path.join(output, 'files')
+    await mkdir(destination, { mode: 0o700 })
+    const expected = capId === EXPORT ? DOCX : capId === IMPORT ? MARKDOWN : undefined
+    const collected = await collectBundle(terminal, destination, expected, signal)
+    const result: Result = {
+      ...collected, id: taskId, label, created: new Date().toISOString(), warnings: [...warnings],
+    }
+    await this.store.publish(id, output, result, signal)
+    return result
   }
 }

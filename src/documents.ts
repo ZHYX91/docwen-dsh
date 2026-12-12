@@ -1,3 +1,5 @@
+import { isPortablePath } from './machine-stage.js'
+import { parseJsonObject, type StagedBundle } from '@zhyx91/docwen-machine-client'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
@@ -14,17 +16,13 @@ import { IMAGE_TYPES } from './media.js'
 import { DOCX, object, objects, text, type Input } from './machine.js'
 
 export { MAX_DOCUMENT, MAX_RESULT } from './limits.js'
-import { MAX_RESULT } from './limits.js'
+import { MAX_PREVIEW, MAX_RESULT } from './limits.js'
 export {IMAGE_TYPES, IMAGE_MEDIA} from './media.js'
 export function hash(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-export function isPortablePath(name: string): boolean {
-  return name.length <= 1024 && !name.split('/').some(segment =>
-    segment === '' || segment === '.' || segment === '..' || /[\\:\x00-\x1f<>|"*?]/u.test(segment) ||
-    /[. ]$/u.test(segment) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(segment))
-}
+export { isPortablePath }
 
 export function portablePath(value: unknown): string {
   const name = text(value)
@@ -152,16 +150,37 @@ function imageDestination(token: string, node: { type: 'image' | 'definition'; u
   return parsed?.type === node.type ? parsed.url : node.url
 }
 
-export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMatter(markdown, frontMatterEnd(markdown)))): ImageReference[] {
+// Micromark consumes an initial BOM without counting it. Keep its indentation
+// and column rules, but make every offset address the original UTF-16 string.
+function sourceTree(markdown: string, options?: typeof noteSyntax) {
+  const tree = fromMarkdown(markdown, options)
+  if (!markdown.startsWith('\uFEFF')) return tree
+  const seen = new Set<object>()
+  function restore(node: Nodes) {
+    if (node.position) {
+      for (const point of [node.position.start, node.position.end]) {
+        if (point.offset !== undefined && !seen.has(point)) {
+          point.offset++
+          seen.add(point)
+        }
+      }
+    }
+    if ('children' in node) node.children.forEach(restore)
+  }
+  restore(tree)
+  return tree
+}
+
+export function markdownImages(markdown: string, tree = sourceTree(maskFrontMatter(markdown, frontMatterEnd(markdown)), noteSyntax)): ImageReference[] {
   const definitions = new Map<string, string>()
   const images: (ImageReference & { reference?: string })[] = []
-  const blocks: Span[] = []
-  const excluded: (Span & { inlineHtml?: boolean })[] = []
-  function walk(node: Nodes) {
+  const blocks: (Span & { quotes: number })[] = []
+  const excluded: (Span & { inlineHtml?: boolean; label?: Span })[] = []
+  function walk(node: Nodes, quotes = 0) {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end })
+      if (node.type === 'paragraph' || node.type === 'heading') blocks.push({ start, end, quotes })
       if (node.type === 'image' || node.type === 'imageReference') {
         const image = { start, end, token: markdown.slice(start, end), alt: node.alt ?? '' }
         images.push(node.type === 'image' ? { ...image, url: imageDestination(image.token, node) }
@@ -169,13 +188,19 @@ export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMa
         excluded.push({ start, end })
       }
       if (node.type === 'link' || node.type === 'linkReference' || node.type === 'inlineCode' || node.type === 'html') {
-        excluded.push({ start, end, inlineHtml: node.type === 'html' })
+        const children = 'children' in node ? node.children : []
+        const first = children[0]?.position?.start.offset, last = children.at(-1)?.position?.end.offset
+        const label = first === undefined || last === undefined ? undefined : { start: first, end: last }
+        excluded.push({ start, end, inlineHtml: node.type === 'html', label })
       }
       if (node.type === 'definition' && !definitions.has(node.identifier)) {
         definitions.set(node.identifier, imageDestination(markdown.slice(start, end), node))
       }
     }
-    if ('children' in node) node.children.forEach(walk)
+    if ('children' in node) {
+      if (node.type === 'blockquote') quotes++
+      for (const child of node.children) walk(child, quotes)
+    }
   }
   walk(tree)
 
@@ -187,6 +212,8 @@ export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMa
       for (let i = exclusion; excluded[i]?.start < end; i++) {
         const span = excluded[i]
         if (span.end <= start) continue
+        // CommonMark images may be part of a hyperlink's label, never its destination or title.
+        if (sizedImage && span.label && start >= span.label.start && end <= span.label.end) continue
         // Until the suffix is masked, an angle destination can look like inline HTML.
         const enclosedHtml = span.inlineHtml && start < span.start && span.end < end
         if (!sizedImage || !enclosedHtml) return false
@@ -220,8 +247,14 @@ export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMa
         url: relative.split('/').map(segment => encodeURIComponent(segment)).join('/'),
         ...(size && { dimensions: size[1] + 'x' + (size[2] ?? '') }) })
     }
+    // Mask only container markers on continuation lines. Keep source offsets
+    // and newlines intact so the CommonMark parser still decides block boundaries.
+    const sizedText = block.quotes ? text.replace(/(?:\r\n|\r|\n)[ \t>]+/gu, prefix => {
+      let depth = 0
+      return prefix.replace(/>/gu, marker => ++depth <= block.quotes ? ' ' : marker)
+    }) : text
     let opening: number | undefined
-    for (const match of text.matchAll(/!\[|[ \t\r\n]+=[ \t\r\n]*(\d*)x(\d*)[ \t\r\n]*\)/gu)) {
+    for (const match of sizedText.matchAll(/!\[|[ \t\r\n]+=[ \t\r\n]*(\d*)x(\d*)[ \t\r\n]*\)/gu)) {
       if (match[0] === '![') {
         opening = match.index
         continue
@@ -233,7 +266,7 @@ export function markdownImages(markdown: string, tree = fromMarkdown(maskFrontMa
       const end = block.start + match.index + match[0].length
       if (!sizedVisible(start, end, block.start)) continue
       // Let CommonMark read the destination and alt after masking the authored size suffix.
-      const masked = text.slice(candidate, match.index) + match[0].slice(0, -1).replace(/[^\r\n]/gu, ' ') + ')'
+      const masked = sizedText.slice(candidate, match.index) + match[0].slice(0, -1).replace(/[^\r\n]/gu, ' ') + ')'
       const paragraph = fromMarkdown(masked).children[0]
       if (paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) continue
       const node = paragraph.children[0]
@@ -255,6 +288,10 @@ export function imageTargets(markdown: string, images = markdownImages(markdown)
   })
 }
 
+export function linkedImageTargets(markdown: string, images = markdownImages(markdown)): ImageTarget[] {
+  return imageTargets(markdown, images).filter(({ url }) => !inlineImage.test(url))
+}
+
 export function imageDescription(alt: string): string {
   return alt.replace(/[\\\x60*_{}\[\]<>#+.!|()~&=-]/gu, '\\$&')
 }
@@ -262,7 +299,7 @@ export function imageDescription(alt: string): string {
 const noteSyntax = { extensions: [gfmFootnote()], mdastExtensions: [gfmFootnoteFromMarkdown()] }
 type MarkdownNote = Span & { id: string; prefix: string; definition: boolean; owner?: number }
 
-function markdownNotes(markdown: string, tree: Nodes, includeNoteReferences = false): MarkdownNote[] {
+function markdownNotes(markdown: string, tree: Nodes): MarkdownNote[] {
   const notes: MarkdownNote[] = []
   function add(label: string, start: number, end: number, definition: boolean, owner?: number) {
     const prefix = /^(?:footnote:|endnote:)/iu.exec(label)?.[0] ?? ''
@@ -273,12 +310,11 @@ function markdownNotes(markdown: string, tree: Nodes, includeNoteReferences = fa
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     if (start !== undefined && end !== undefined) {
-      const scanReferences = owner === undefined || includeNoteReferences
-      if (node.type === 'footnoteDefinition' || (node.type === 'footnoteReference' && scanReferences)) {
+      if (node.type === 'footnoteDefinition' || node.type === 'footnoteReference') {
         const label = /^\[\^([^[\]\\\s]+)\]/u.exec(markdown.slice(start, end))
         if (label) add(label[1], start, node.type === 'footnoteDefinition' ? end : start + label[0].length,
           node.type === 'footnoteDefinition', owner)
-      } else if (node.type === 'text' && scanReferences) {
+      } else if (node.type === 'text') {
         // GFM leaves references with an equivalent Core spelling as text.
         for (const label of markdown.slice(start, end).matchAll(/\[\^([^[\]\\\s]+)\]/gu)) {
           const at = start + label.index
@@ -325,7 +361,7 @@ export function isolateReplyMarkdown(parts: string[]): string[] {
       part = part.replace(/^\uFEFF?/u, '$&\n')
     }
     const markdown = index ? part.slice(end) : part
-    const tree = fromMarkdown(index ? markdown : maskFrontMatter(markdown, end), noteSyntax)
+    const tree = sourceTree(index ? markdown : maskFrontMatter(markdown, end), noteSyntax)
     const aliases = new Map<string, string>()
     const edits: (Span & { value: string })[] = []
     function aliasFor(key: string) {
@@ -471,9 +507,19 @@ function sectionNoteView(markdown: string, tree: ReturnType<typeof fromMarkdown>
 }
 
 export function sections(markdown: string): DocumentSection[] {
+  if (Buffer.byteLength(markdown) > MAX_PREVIEW) throw new DocWenIssue('preview_too_large')
+  // Shared notes and definitions may appear in every section. Charge the encoded
+  // response incrementally, including JSON escapes, optional drafts and commas.
+  const output: DocumentSection[] = []
+  let remaining = MAX_PREVIEW - 2
+  const append = (section: DocumentSection) => {
+    remaining -= Buffer.byteLength(JSON.stringify(section)) + (output.length ? 1 : 0)
+    if (remaining < 0) throw new DocWenIssue('preview_too_large')
+    output.push(section)
+  }
   markdown = sectionBody(markdown)
   if (!markdown.trim()) return []
-  let tree = fromMarkdown(markdown, noteSyntax)
+  let tree = sourceTree(markdown, noteSyntax)
   const view = sectionNoteView(markdown, tree)
   // Give Core's extended ATX headings equal-length CommonMark markers for section discovery.
   // The parser still owns block boundaries, and excerpts keep the authored heading markers.
@@ -481,7 +527,7 @@ export function sections(markdown: string): DocumentSection[] {
     (_match, indent: string, marks: string) => indent + '######' + ' '.repeat(marks.length - 6))
   if (parseView !== markdown) {
     markdown = view.markdown
-    tree = fromMarkdown(parseView, noteSyntax)
+    tree = sourceTree(parseView, noteSyntax)
     const boundaries = new Set(view.boundaries.map(boundary => boundary.start))
     tree.children = tree.children.filter(node => node.type !== 'html' || !boundaries.has(node.position?.start.offset ?? -1))
   }
@@ -564,7 +610,7 @@ export function sections(markdown: string): DocumentSection[] {
   for (const use of linkUses) {
     if (!use.image && links.get(use.id)?.dataImage) media.push({ start: use.start, end: use.end, alt: use.label })
   }
-  const notes = markdownNotes(markdown, tree, true)
+  const notes = markdownNotes(markdown, tree)
   const definitions = new Map<string, SectionNote>()
   const omittedNotes: MarkdownEdit[] = []
   const references: MarkdownNote[] = []
@@ -647,7 +693,9 @@ export function sections(markdown: string): DocumentSection[] {
       if ((attachments.at(-1)?.end ?? -1) < note.end) attachments.push(note)
     }
     const uses = [...spansBetween(linkUses, start, end)].filter(inBody)
-    for (const note of attachments) uses.push(...spansBetween(linkUses, note.start, note.end))
+    for (const note of attachments) {
+      for (const use of spansBetween(linkUses, note.start, note.end)) uses.push(use)
+    }
     const assemble = (body: string, noteEdits: MarkdownEdit[], images: boolean) => {
       const ids = new Set(uses.filter(use => images || (!use.image && !links.get(use.id)?.dataImage)).map(use => use.id))
       const included = (definition: LinkOccurrence) => inBody(definition) ||
@@ -686,16 +734,18 @@ export function sections(markdown: string): DocumentSection[] {
   })
   if (!headings.length) {
     const entire = content(0, markdown.length)
-    return entire.markdown.trim() ? [{ label: 'entire', ...entire }] : []
+    if (entire.markdown.trim()) append({ label: 'entire', ...entire })
+    return output
   }
   const intro = content(0, headings[0].offset)
-  return [
-    ...(intro.markdown.trim() ? [{ label: 'introduction' as const, ...intro }] : []),
-    ...headings.map((item, index) => ({
+  if (intro.markdown.trim()) append({ label: 'introduction', ...intro })
+  for (const [index, item] of headings.entries()) {
+    append({
       ...(item.title ? { title: item.title } : { label: 'untitled' as const }),
       ...content(item.offset, headings[index + 1]?.offset ?? markdown.length),
-    })),
-  ]
+    })
+  }
+  return output
 }
 
 type Json = Record<string, unknown>
@@ -876,23 +926,14 @@ function graph(files: ResultFile[], rawEntries: unknown, rawRelations: unknown) 
 }
 
 export async function collectBundle(
-  bundle: Json, taskId: string, staging: string, destination: string, expectedMedia: string | undefined, signal: AbortSignal,
+  { bundle, captures }: StagedBundle, destination: string, expectedMedia: string | undefined, signal: AbortSignal,
 ): Promise<Pick<Result, 'files' | 'primary'> & { entries: ResultEntry[]; relations: ResultRelation[] }> {
   signal.throwIfAborted()
-  const producer = object(bundle.producer)
-  identifier(bundle.bundle_id)
-  text(producer.product_version)
-  if (bundle.schema !== 'docwen.artifact_bundle.v3' || bundle.task_id !== taskId ||
-      producer.name !== 'DocWen' || producer.machine_protocol !== 'docwen.machine.v2' ||
-      !['docwen.artifact_layout.v1', 'docwen.document_node.v1'].includes(text(bundle.layout_schema))) {
-    throw new Error('DocWen returned an incompatible artifact bundle.')
-  }
-  const artifacts = objects(bundle.artifacts)
-  const files = artifacts.map(a => describeFile(a.artifact_id, a.logical_path, a.media_type, a.sha256, a.size_bytes,
-    text(a.kind), text(a.suggested_name)))
-  const locators = artifacts.map(a => portablePath(a.locator))
+  const files = bundle.artifacts.map(a => describeFile(a.artifact_id, a.logical_path, a.media_type, a.sha256, a.size_bytes,
+    a.kind, a.suggested_name))
+  // The client checked the wire graph. Apply DSH's portable saved-file rules before any write.
   verifyFiles(files)
-  verifyPaths(locators)
+  verifyResultSize(files)
   const resultGraph = graph(files, bundle.entries, bundle.relations)
   const first = files.find(file => file.id === resultGraph.primary)!
   if (expectedMedia && (first.media !== expectedMedia || first.kind !== 'document' ||
@@ -900,15 +941,14 @@ export async function collectBundle(
       (expectedMedia === DOCX && files.length !== 1))) {
     throw new Error('DocWen did not return the expected primary document.')
   }
-  verifyResultSize(files)
-
-  const sourceRoot = await realpath(staging)
   const destRoot = await realpath(destination)
-  for (const [index, file] of files.entries()) {
+  if (destRoot !== destination || !(await lstat(destination)).isDirectory())
+    throw new Error('The result directory has been redirected.')
+  for (const file of files) {
     signal.throwIfAborted()
-    const source = await fileWithin(sourceRoot, path.join(sourceRoot, ...locators[index].split('/')))
-    const data = await readLimited(source, file.bytes, signal)
-    if (data.length !== file.bytes || hash(data) !== file.sha256) throw new Error('An output does not match its verified digest.')
+    const data = captures.get(file.id)?.handle
+    if (!Buffer.isBuffer(data) || data.length !== file.bytes || hash(data) !== file.sha256)
+      throw new Error('An output does not match its verified digest.')
     let directory = destRoot
     const parts = file.path.split('/')
     const name = parts.pop()!
@@ -938,16 +978,38 @@ export async function readResultFile(
   return bytes
 }
 
-export async function readResult(file: string): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
+// Both published previews used this unversioned envelope. Reopen it read-only:
+// do not rewrite unknown or ambiguous manifests during discovery or recovery.
+const resultFields = new Set(['id', 'label', 'created', 'primary', 'files', 'warnings', 'entries', 'relations'])
+
+async function resultMetadata(file: string, signal: AbortSignal) {
+  signal.throwIfAborted()
   if (!(await lstat(file)).isFile()) throw new Error('Invalid DocWen result index.')
-  const data = await readLimited(file, MAX_METADATA, AbortSignal.timeout(15_000))
-  const row = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
+  const data = await readLimited(file, MAX_METADATA, signal)
+  const row = parseJsonObject(data)
+  if (Object.keys(row).some(key => !resultFields.has(key))) throw new Error('Unsupported DocWen result manifest.')
   const id = text(row.id)
+  // Both public previews used toISOString(). Never infer a date from the host locale or file times.
+  const created = row.created === undefined || row.created === '' ? '' : text(row.created)
+  const time = created ? Date.parse(created) : Number.MIN_SAFE_INTEGER
+  if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu.test(id) ||
+      (created && (!Number.isFinite(time) || new Date(time).toISOString() !== created)))
+    throw new Error('Invalid DocWen result index.')
+  return { row, id, created, time }
+}
+
+export async function resultTimeKey(file: string, expected: string, signal: AbortSignal): Promise<number> {
+  const { id, time } = await resultMetadata(file, signal)
+  if (id !== expected) throw new Error('The saved result has an unexpected identity.')
+  return time
+}
+
+export async function readResult(file: string, signal?: AbortSignal): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
+  const timeout = AbortSignal.timeout(15_000)
+  const { row, id, created } = await resultMetadata(file, signal ? AbortSignal.any([signal, timeout]) : timeout)
   const label = text(row.label)
-  const created = text(row.created)
   const warnings = row.warnings
-  if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu.test(id) || !Number.isFinite(Date.parse(created)) ||
-      !Array.isArray(warnings) || !warnings.every(w => typeof w === 'string')) throw new Error('Invalid DocWen result index.')
+  if (!Array.isArray(warnings) || !warnings.every(w => typeof w === 'string')) throw new Error('Invalid DocWen result index.')
   const files = objects(row.files).map(f => describeFile(f.id, f.path, f.media, f.sha256, f.bytes, f.kind, f.suggestedName))
   verifyFiles(files)
   const primary = identifier(row.primary)

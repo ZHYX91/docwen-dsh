@@ -51,6 +51,7 @@
     "@fastify/busboy": "3.2.6",
     "@types/node": "24.19.3",
     "@types/react": "18.3.32",
+    "@zhyx91/docwen-machine-client": "file:vendor/zhyx91-docwen-machine-client-0.1.0.tgz",
     "esbuild": "0.28.2",
     "fflate": "0.8.3",
     "mdast-util-from-markdown": "2.1.0",

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -7,11 +7,12 @@ import { PassThrough } from 'node:stream'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
-import { collectBundle, hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
+import { hello, plan, capability, runFixture, collectFixture } from './machine-fixture.js'
+import { hash, imageTargets, isolateReplyMarkdown, markdownImages, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
 import { bindImagePaths } from '../src/inputs.js'
-import { IMPORT, MARKDOWN, runMachine } from '../src/machine.js'
+import { IMPORT, MARKDOWN } from '../src/machine.js'
 
 test('selects inline and reference-style images but leaves code and ordinary links alone', () => {
   const markdown = '![Photo](<a b.png>)\n\n![Other][photo]\n\n[photo]: refs/image.png\n\n`![Code](hidden.png)`\n[Link](something.png)'
@@ -19,6 +20,56 @@ test('selects inline and reference-style images but leaves code and ordinary lin
     { token: '![Photo](<a b.png>)', url: 'a b.png' },
     { token: '![Other][photo]', url: 'refs/image.png' },
   ])
+})
+
+test('quoted multiline reference labels bind through the DSH 2.0 image path without analysis fields', () => {
+  const reference = '![图][A\r\n> B]'
+  const source = '> ' + reference + '\r\n\r\n> [a\r\n> b]: chart.png'
+  assert.deepEqual(imageTargets(source), [{ token: reference, url: 'chart.png' }])
+  const token = '![图](images/image-1.png)'
+  assert.deepEqual(bindImagePaths(source, new Map([[reference, 'images/image-1.png']])), {
+    markdown: '> ' + token + '\r\n\r\n> [a\r\n> b]: chart.png',
+    images: [{ authored_token: token, logical_path: 'images/image-1.png' }],
+  })
+})
+
+test('image spans use the original UTF-16 string including a BOM without YAML', () => {
+  for (const [before, after] of [['前文', '正文'], ['🪷', '🗺️'], ['', '']]) {
+    const token = '![图](foo.png)'
+    const prefix = '\uFEFF' + before
+    const markdown = prefix + token + after
+    const images = markdownImages(markdown)
+    assert.deepEqual(images.map(image => [image.start, image.end, image.token]),
+      [[prefix.length, prefix.length + token.length, token]])
+    assert.equal(bindImagePaths(markdown, new Map([[token, 'images/image-1.png']]), images).markdown,
+      prefix + '![图](images/image-1.png)' + after)
+  }
+  const markdown = '\uFEFF   🧭![[a.png|图]]🌕\n\n    ![code](b.png)'
+  assert.deepEqual(imageTargets(markdown), [{ token: '![[a.png|图]]', url: 'a.png' }])
+  assert.equal(bindImagePaths(markdown, new Map([['![[a.png|图]]', 'images/a.png']])).markdown,
+    '\uFEFF   🧭![图](images/a.png)🌕\n\n    ![code](b.png)')
+})
+
+test('reply isolation preserves BOM, adjacent emoji and complete link and note labels', () => {
+  const part = '\uFEFF🍵[link][ref]🗺️![图][ref]🌏[^n]尾\r\n\r\n[ref]: foo.png\r\n[^n]: Note.'
+  assert.deepEqual(isolateReplyMarkdown([part, part]), [1, 2].map(i => {
+    const prefix = 'docwen-ref-1-' + i + '-'
+    return '\uFEFF🍵[link][' + prefix + '1]🗺️![图][' + prefix + '1]🌏[^' + prefix +
+      '2]尾\r\n\r\n[' + prefix + '1]: foo.png\r\n[^' + prefix + '2]: Note.'
+  }))
+})
+
+test('combined replies rename references inside lazy prose and nested notes with their own definitions', () => {
+  const first = 'Body[^1].\n\n[^1]: first\nOrdinary prose[^2].\n\n[^2]: second'
+  const second = 'Body[^1].\n\n[^1]: parent[^2].\n\n    Again[^2]. ' +
+    'Literal `[^2]` and \\[^2].\n\n[^2]: child'
+  const [one, two] = isolateReplyMarkdown([first, second])
+  assert.equal(one, 'Body[^docwen-ref-1-1-1].\n\n[^docwen-ref-1-1-1]: first\n' +
+    'Ordinary prose[^docwen-ref-1-1-2].\n\n[^docwen-ref-1-1-2]: second')
+  assert.equal(two, 'Body[^docwen-ref-1-2-1].\n\n[^docwen-ref-1-2-1]: parent[^docwen-ref-1-2-2].\n\n' +
+    '    Again[^docwen-ref-1-2-2]. Literal `[^2]` and \\[^2].\n\n[^docwen-ref-1-2-2]: child')
+  assert.equal(isolateReplyMarkdown(['\uFEFFSee [one].\n\n[one]: https://first', 'Next'])[0],
+    '\uFEFFSee [one][docwen-ref-1-1-1].\n\n[docwen-ref-1-1-1]: https://first')
 })
 
 test('omits an inline Wiki image from quoted text without changing the source', () => {
@@ -60,6 +111,42 @@ test('recognizes literal relative Wiki image paths alongside CommonMark images',
     { token: wiki, url: 'images/_Progress_%20100%2525.PNG' },
     { token: '![[even.png]]', url: 'even.png' },
   ])
+})
+
+test('footnote images, linked sized images and quoted continuations share source-aligned bindings', () => {
+  const note = '![](one.png)'
+  const linked = '![Diagram](active.png =20x10)'
+  const quote = '![Figure](active.png\n> =20x10)'
+  const nested = '![Nested](active.png\r\n> > =20x10)'
+  const markdown = 'a[^1]\n\n[^1]: ' + note + '\n\n[See ' + linked + ' details](https://example.invalid/diagram)' +
+    '\n\n> ' + quote + '\n\n> > ' + nested
+  assert.deepEqual(imageTargets(markdown), [note, linked, quote, nested].map(token =>
+    ({ token, url: token === note ? 'one.png' : 'active.png' })))
+  const paths = new Map([note, linked, quote, nested].map(token => [token, 'images/' + (token === note ? 'one.png' : 'active.png')]))
+  assert.equal(bindImagePaths(markdown, paths).markdown, 'a[^1]\n\n[^1]: ![](images/one.png)\n\n' +
+    '[See ![Diagram](images/active.png =20x10) details](https://example.invalid/diagram)\n\n' +
+    '> ![Figure](images/active.png =20x10)\n\n> > ![Nested](images/active.png =20x10)')
+  assert.deepEqual(imageTargets('[Label](target "![Title](ignored.png =20x10)")'), [])
+  assert.deepEqual(imageTargets('[Label `' + linked + '`](target)'), [])
+})
+
+test('drafts remove linked and quoted sized image bytes while preserving surrounding prose', () => {
+  for (const target of ['active.png', 'data:image/png;base64,AQID']) {
+    const linked = '[See ![Diagram](' + target + ' =20x10) details](https://example.invalid/diagram)'
+    const quote = '> ![Figure](' + target + '\n> =20x10)'
+    assert.deepEqual(sections(linked), [{ label: 'entire', markdown: linked,
+      draftMarkdown: '[See Diagram details](https://example.invalid/diagram)' }])
+    assert.deepEqual(sections(quote), [{ label: 'entire', markdown: quote, draftMarkdown: '> Figure' }])
+  }
+})
+
+test('only the authenticated resource-less image spelling survives export verbatim', () => {
+  const token = '![image omitted]()'
+  const markdown = 'Figure: Chart ^fig-sample\n\n' + token + '\n\nSee @[[#^fig-sample]].\n\n' + token + ' ^image-system'
+  assert.deepEqual(imageTargets(markdown), [])
+  assert.deepEqual(bindImagePaths(markdown, new Map()), { markdown, images: [] })
+  assert.equal(bindImagePaths('![Image omitted]()', new Map()).markdown, 'Image omitted')
+  assert.equal(sections(markdown)[0].draftMarkdown, markdown.replaceAll(token, 'image omitted'))
 })
 
 test('recognizes sized angle destinations without processing literal HTML or inline code', () => {
@@ -240,7 +327,7 @@ test('reply images use the shared input limits for metadata, aggregate bytes and
 })
 
 test('collects a Markdown bundle with relative media and detects tampering before serving it', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-bundle-'))
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-bundle-')))
   const signal = new AbortController().signal
   const staging = path.join(root, 'engine')
   const output = path.join(root, 'result')
@@ -262,7 +349,7 @@ test('collects a Markdown bundle with relative media and detects tampering befor
       entries: [{ artifact_id: 'main', role: 'primary', ordinal: 0, preferred: true }],
       relations: [{ type: 'resource_of', role: 'image', source_artifact_id: 'img', target_artifact_id: 'main' }],
     }
-    const result = await collectBundle(bundle, 'task', staging, output, MARKDOWN, signal)
+    const result = await collectFixture(bundle, staging, output, MARKDOWN, signal)
     assert.equal(result.primary, 'main')
     const bytes = await readResultFile(output, result.files[0], signal)
     const linkedOutput = path.join(root, 'linked-result')
@@ -745,14 +832,13 @@ test('cancels the accepted task and waits for the process range before returning
     const reply = (result: unknown) => send({ id: request.id, result })
     switch (request.method) {
       case 'initialize':
-        reply({ protocol: { name: 'docwen.machine', major: 2, minor: 0 }, server: { name: 'DocWen' },
-          artifact_bundle_schema: 'docwen.artifact_bundle.v3' })
+        reply(hello)
         break
       case 'capability/list':
-        reply({ capabilities: [{ capability_id: IMPORT, availability: 'available', options_schema: { properties: {} } }] })
+        reply({ capabilities: [capability(IMPORT)] })
         break
       case 'task/plan':
-        reply({ plan_id: 'plan', capability_id: IMPORT })
+        reply(plan(IMPORT))
         break
       case 'task/execute':
         reply({ task_id: 'task', state: 'accepted' })
@@ -760,19 +846,19 @@ test('cancels the accepted task and waits for the process range before returning
         break
       case 'task/cancel':
         assert.equal(request.params.task_id, 'task')
-        reply({})
-        send({ method: 'task/cancelled', params: { task_id: 'task', sequence: 1 } })
+        reply({ task_id: 'task', state: 'cancellation_requested' })
+        send({ method: 'task/cancelled', params: { task_id: 'task', sequence: 1, reason: 'cancel', diagnostics: [] } })
         break
       default:
         throw new Error('Unexpected Machine call')
     }
   })
   let settled = false
-  const outcome = assert.rejects(runMachine({
+  const outcome = assert.rejects(runFixture({
     stdin, stdout, done,
     terminate: () => { stdin.end() },
     waitForExit: () => { started(); return exitConfirmation },
-  }, IMPORT, [], 'stage', {}, controller.signal), /Cancelled by test/).finally(() => { settled = true })
+  }, IMPORT, [], {}, controller.signal), /Cancelled by test/).finally(() => { settled = true })
   try {
     await Promise.race([checkingExit, outcome.then(() => { throw new Error('Operation settled before checking process exit.') })])
     // Give a prematurely returned result a turn to settle while confirmation is still held.

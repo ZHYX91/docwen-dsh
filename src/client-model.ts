@@ -5,11 +5,15 @@ import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
 
 export const EXPORT = 'convert.markdown_source.to_docx'
 export const IMPORT = 'convert.docx.to_markdown'
-export const LAYOUT_MERGE = 'docwen-dsh.merge-layouts'
 
 export type Options = Record<string, unknown>
 export interface OptionDrafts { [name: string]: string | OptionDrafts }
 export type Text = (en: string, zh: string) => string
+
+// Harness exposes one Chinese message slot. Respect the active script for the product name.
+export function chineseName(message: string, locale: string): string {
+  return /^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/iu.test(locale) ? message.replace('博文简记', '博文簡記') : message
+}
 export interface Schema {
   type?: string
   properties?: Record<string, Schema>
@@ -18,9 +22,29 @@ export interface Schema {
   enum?: (string | number)[]
   minimum?: number
   maximum?: number
+  minItems?: number
+  maxItems?: number
   items?: Schema
   'x-docwen-resource-kind'?: string
   'x-docwen-resource-target'?: string
+}
+
+export function parsePages(text: string, spec: Schema, t: Text): { value?: number[]; error: string } {
+  const trimmed = text.trim()
+  if (!trimmed) return { error: '' }
+  const parts = trimmed.split(/[,，\s]+/)
+  if (spec.maxItems !== undefined && parts.length > spec.maxItems)
+    return { error: t(`Select at most ${spec.maxItems} pages.`, `最多选择 ${spec.maxItems} 页。`) }
+  if (spec.minItems !== undefined && parts.length < spec.minItems)
+    return { error: t(`Select at least ${spec.minItems} pages.`, `至少选择 ${spec.minItems} 页。`) }
+  const numbers = parts.map(Number)
+  const maximum = spec.items?.maximum
+  if (maximum !== undefined && numbers.some(n => n > maximum))
+    return { error: t(`Page numbers must not exceed ${maximum}.`, `页码不能超过 ${maximum}。`) }
+  return parts.every(part => /^\d+$/.test(part)) &&
+    numbers.every(n => Number.isSafeInteger(n) && n >= (spec.items?.minimum ?? 0)) && new Set(numbers).size === numbers.length
+    ? { value: numbers, error: '' }
+    : { error: t('Enter whole page numbers with no repeats, for example 1, 3, 4.', '请输入不同的整数页码，例如 1，3，4。') }
 }
 
 export interface Capability {
@@ -54,7 +78,7 @@ export interface Reply { id: string; label: string }
 export type Intent =
   | { action: 'export'; messageIds: string[]; options: Options }
   | { action: 'process'; capabilityId: string; options: Options; inputs: Item[] }
-export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled';
+export interface Job { label: string; intent: Intent; status: 'queued' | 'running' | 'done' | 'failed' | 'uncertain' | 'dismissed' | 'cancelled';
   error?: string; taskId?: string; resultId?: string; exportScope?: string }
 
 export { fileMedia } from './media.js'
@@ -104,15 +128,15 @@ export function resultTime(created: string | undefined, t: Text): string | undef
   if (Number.isNaN(date.getTime())) return
   return resultTimeFormats[t('en', 'zh') === 'zh' ? 'zh' : 'en'].format(date)
 }
-function savedFileLabel(path: string, created: string | undefined, t: Text): string {
-  const timestamp = resultTime(created, t)
-  return timestamp ? path + ' · ' + timestamp : path
+function savedFileLabel(path: string, id: string, created: string | undefined, t: Text): string {
+  const timestamp = resultTime(created, t) ?? t('Time not recorded', '未记录时间')
+  return [path, '#' + id.slice(-8), timestamp].join(' · ')
 }
 export function savedFileOption(result: Result, file: ResultFile, t: Text) {
-  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.created, t) }
+  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.id, result.created, t) }
 }
 export function itemLabel(item: Item, t: Text): string {
-  return savedFileLabel(item.label, item.resultCreated, t)
+  return item.source.kind === 'result' ? savedFileLabel(item.label, item.source.resultId, item.resultCreated, t) : item.label
 }
 export function resultItem(result: Result, file: ResultFile): Item {
   return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, resultCreated: result.created,
@@ -132,7 +156,6 @@ export function available(cap: Capability): boolean {
   return cap.availability === 'available' || cap.availability === 'limited'
 }
 export function compatible(cap: Capability, items: Item[]): boolean {
-  if (cap.capability_id === LAYOUT_MERGE && !items.some(i => i.media !== 'application/pdf')) return false
   if (!available(cap) || !sourceSlot(cap)) return false
   const slots = cap.input_shape.slots
   const chosen = matchInputSlots(slots, items)
@@ -202,7 +225,6 @@ export function capName(cap: Capability, t: Text): string {
     'merge.images.to_tiff': ['Merge images into TIFF','将多张图片合成 TIFF'],
     'split.pdf.every_page': ['Split PDF by page','逐页拆分 PDF'], 'split.pdf.partition': ['Split selected PDF pages','按页码拆分 PDF'],
     'convert.markdown_tables.to_csv': ['Extract Markdown tables as CSV','将 Markdown 表格提取为 CSV'],
-    [LAYOUT_MERGE]: ['Merge PDF, OFD or XPS into PDF','将 PDF、OFD 或 XPS 合并为 PDF'],
   }
   const label = names[id]
   if (label) return t(...label)

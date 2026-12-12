@@ -1,20 +1,23 @@
+import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import nodeFs, { readFileSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import fs, { mkdtemp, mkdir, realpath, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import type { Nodes } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as markdownText } from 'mdast-util-to-string'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
-import { collectBundle, hash } from '../src/documents.js'
+import { hello, plan, metrics, collectFixture } from './machine-fixture.js'
+import { hash } from '../src/documents.js'
 import { SessionBinding } from '../src/client-session.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
-import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
+import { assignInputs, bindImagePaths } from '../src/inputs.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { hasMarkdownCompanionFiles } from '../src/result-links.js'
@@ -22,8 +25,7 @@ import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
 import { receiveUploads } from '../src/uploads.js'
 
-const OFD = 'application/vnd.ofd',
-  XPS = 'application/vnd.ms-xpsdocument'
+const PDF = 'application/pdf'
 const slot = (m: string[], many = false) => ({
   role: 'source',
   kind: 'resource',
@@ -34,37 +36,40 @@ const slot = (m: string[], many = false) => ({
 const cap = (id: string, sources: string[], many = false) => ({
   capability_id: id,
   operation: many ? 'merge' : 'convert',
-  input_shape: { slots: [slot(sources, many)] },
+  input_shape: { undeclared_roles: 'reject', slots: [slot(sources, many)] },
   availability: 'available',
   output_media_types: [PDF],
-  output_shape: { cardinality: 'one', artifact_kinds: ['document'] },
-  options_schema: { type: 'object', properties: {}, required: [] },
+  output_shape: { cardinality: 'one', artifact_kinds: ['document'], relation_types: [], atomic_bundle: true },
+  options_schema: { type: 'object', properties: {}, additionalProperties: false, required: [] },
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
-  convert = cap('convert.ofd.to_pdf', [OFD]),
-  jpeg = cap('convert.jpeg.to_pdf', ['image/jpeg']),
+  pictures = {
+    ...cap('merge.images.to_tiff', ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp', 'image/tiff'], true),
+    output_media_types: ['image/tiff'],
+    output_shape: { ...merge.output_shape, artifact_kinds: ['resource'] },
+  },
   exportWord = {
     ...cap(EXPORT, [MARKDOWN]),
-    input_shape: { slots: [
-      slot([MARKDOWN]),
-      { role: 'linked_resource', kind: 'resource', media_types: ['image/png', 'image/jpeg'], min_items: 0 },
+    input_shape: { undeclared_roles: 'reject', slots: [
+      { ...slot([MARKDOWN]), kind: 'document' },
+      { role: 'linked_resource', kind: 'resource', media_types: ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp'], min_items: 0 },
     ] },
     output_media_types: [DOCX],
-    options_schema: { type: 'object', properties: { markdown_resource_bindings: { type: 'object' } }, required: [] },
+    options_schema: { type: 'object', additionalProperties: false, properties: {
+      markdown_resource_bindings: { type: 'object', additionalProperties: false, properties: {
+        authored_sha256: { type: 'string' }, images: { type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          properties: { authored_token: { type: 'string' }, logical_path: { type: 'string' } },
+        } },
+      } },
+    }, required: [] },
   }
 
-test('discovers only real layout routes and prefers direct mixed merging', () => {
-  assert.throws(() => layoutPlan([merge], [OFD, PDF]), /no Machine conversion/)
-  assert.equal(withLayoutMerge({ capabilities: [merge] }).capabilities.length, 1)
-  const catalog = withLayoutMerge({ capabilities: [merge, convert] })
-  assert.equal(catalog.capabilities.at(-1)?.capability_id, MIXED)
-  assert.throws(() => layoutPlan([merge, convert], [PDF, XPS]), /no Machine conversion/)
-  const direct = cap('merge.layout.documents', [OFD, PDF], true)
-  assert.deepEqual(layoutPlan([merge, convert, direct], [OFD, PDF]), {
-    merge: direct,
-    converters: [undefined, undefined],
-  })
-  assert.deepEqual(layoutPlan([merge, convert], [PDF, OFD, PDF]).converters, [undefined, convert, undefined])
+test('PDF merging never accepts an unsupported mixed layout input', () => {
+  assert.throws(() => assignInputs(merge, [
+    { name: 'a.pdf', media: PDF, bytes: Buffer.from('a') },
+    { name: 'b.ofd', media: 'application/vnd.ofd', bytes: Buffer.from('b') },
+  ]), { code: 'invalid_request' })
 })
 
 test('binds referenced images without rewriting code, ordinary links or visible alt text', () => {
@@ -76,8 +81,6 @@ test('binds referenced images without rewriting code, ordinary links or visible 
   ])
 })
 
-/** Simulate a future OFD adapter at the byte-framed Machine boundary. Actual PDF execution is
- * verified separately against Core; this fixture exercises deterministic failure/cancellation. */
 function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit') {
   const planned: string[] = []
   const plannedInputNames: string[][] = []
@@ -110,31 +113,32 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
         reply = (result: object) => send({ id: r.id, result })
       switch (r.method) {
         case 'initialize':
-          return reply({
-            server: { name: 'DocWen' },
-            protocol: { name: 'docwen.machine', major: 2, minor: 0 },
-            artifact_bundle_schema: 'docwen.artifact_bundle.v3',
-          })
+          return reply(hello)
         case 'capability/list':
-          return reply({ capabilities: [merge, convert, jpeg, exportWord] })
+          return reply({ capabilities: [merge, pictures, exportWord] })
         case 'resource/list':
-          return reply({ resources: [] })
+          return reply({ kind: r.params.kind, resources: [] })
         case 'task/plan':
           task = r.params
           planned.push(task.capability_id)
           plannedInputNames.push(task.inputs.map(input => input.logical_path))
           plannedOptions.push(task.options)
-          return reply({ plan_id: 'p', capability_id: task.capability_id })
+          return reply({
+            ...plan(task.capability_id, task.options, 'p' + planned.length),
+            output_shape: task.capability_id === pictures.capability_id ? pictures.output_shape : merge.output_shape,
+          })
         case 'task/cancel':
-          return reply({})
+          reply({ task_id: r.params.task_id, state: 'cancellation_requested' })
+          return send({ method: 'task/cancelled', params: { task_id: r.params.task_id, sequence: 1, reason: 'cancel', diagnostics: [] } })
         case 'task/execute': {
-          reply({ state: 'accepted', task_id: 't' })
-          const base = { task_id: 't', sequence: 1 }
-          if (task.capability_id === convert.capability_id) {
+          const task_id = 't' + planned.length
+          reply({ state: 'accepted', task_id })
+          const base = { task_id, sequence: 1 }
+          if (task.capability_id === merge.capability_id) {
             if (mode === 'fail')
               return send({
                 method: 'task/failed',
-                params: { ...base, error: { message: 'OFD conversion failed' } },
+                params: { ...base, diagnostics: [], error: { category: 'conversion_failed', code: 'merge_failed', retryable: false, message: 'PDF merge failed' } },
               })
             if (mode === 'cancel') {
               setImmediate(() => cancel())
@@ -143,37 +147,37 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           }
           const data = Buffer.concat(task.inputs.map((i) => readFileSync(i.locator.path)))
           const isWord = task.capability_id === EXPORT
-          const name = isWord ? 'document.docx' : 'document.pdf'
+          const isImage = task.capability_id === pictures.capability_id
+          const name = isWord ? 'document.docx' : isImage ? 'document.tiff' : 'document.pdf'
           writeFileSync(path.join(task.output.staging_root.path, name), data)
           return send({
             method: 'task/completed',
             params: {
-              ...base,
+              ...base, metrics,
               diagnostics: [],
               bundle: {
                 schema: 'docwen.artifact_bundle.v3',
                 layout_schema: 'docwen.artifact_layout.v1',
-                task_id: 't',
+                task_id,
                 bundle_id: 'bundle.t',
                 producer: {
                   name: 'DocWen',
                   machine_protocol: 'docwen.machine.v2',
-                  product_version: '0.23.2',
+                  product_version: hello.server.version,
                 },
-                files: [],
                 artifacts: [
                   {
                     artifact_id: 'out',
-                    kind: 'document',
+                    kind: isImage ? 'resource' : 'document',
                     suggested_name: name,
                     logical_path: name,
                     locator: name,
                     size_bytes: data.length,
                     sha256: hash(data),
-                    media_type: isWord ? DOCX : PDF,
+                    media_type: isWord ? DOCX : isImage ? 'image/tiff' : PDF,
                   },
                 ],
-                entries: [{ artifact_id: 'out', preferred: true, ordinal: 0, role: 'primary' }],
+                entries: [{ artifact_id: 'out', preferred: true, ordinal: 0, role: isImage ? 'image' : 'primary' }],
                 relations: [],
               },
             },
@@ -185,7 +189,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
     })
     return {
       stdin,
-      stdout,
+      stdout, stderr: Readable.from([]),
       done,
       terminate() {
         stdin.end()
@@ -248,7 +252,7 @@ test('connection classifies executable permissions and separates its deadline fr
 
     service.ports.subprocess.spawn = () => ({
       stdin: new PassThrough(),
-      stdout: new PassThrough(),
+      stdout: Readable.from([]), stderr: Readable.from([]),
       done: Promise.reject(Object.assign(new Error('private process'), { code: 'EACCES' })),
       terminate() {},
       async waitForExit() { return true },
@@ -294,7 +298,7 @@ test('an executable that exits before initialization invalidates a previously re
     if (!exitsAtStartup) return spawn(spec)
     const stdin = new PassThrough(), stdout = new PassThrough()
     stdout.end()
-    return { stdin, stdout, done: Promise.resolve({ exitCode: 1 }), terminate() {}, waitForExit: async () => true }
+    return { stdin, stdout, stderr: Readable.from([]), done: Promise.resolve({ exitCode: 1 }), terminate() {}, waitForExit: async () => true }
   }
   t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
     const url = new URL(address, 'http://test')
@@ -326,6 +330,25 @@ test('an executable that exits before initialization invalidates a previously re
     assert.deepEqual(plannedInputNames, [['note.md']])
   } finally {
     binding.dispose()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('changing workspace after planning prevents execution and publication', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-recheck-'))
+  const { service, planned } = harness(root, 'ok')
+  const bytes = Buffer.from('note')
+  const info = { absolutePath: path.join(root, 'note.md'), version: 'one', bytes: bytes.length }
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: planned.length ? root + '-new' : root })
+  service.ports.workspaceFiles.stat = async () => info
+  service.ports.workspaceFiles.readBytes = async () => ({ ...info, offset: 0, eof: true, data: bytes })
+  try {
+    await assert.rejects(service.run('s', { action: 'process', capabilityId: EXPORT,
+      sources: [{ kind: 'workspace', path: 'note.md' }] }, AbortSignal.timeout(3000)), { code: 'session_unavailable' })
+    assert.deepEqual(planned, [EXPORT])
+    assert.equal((await service.store.list('s', AbortSignal.timeout(3000))).results.length, 0)
+  } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
   }
@@ -498,12 +521,11 @@ test('normalized session image MIME controls preview and the staged extension wi
     assert.match(preview.headers.get('Content-Disposition') ?? '', /scan\.png$/u)
     assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes)
 
-    const converted = await service.run('s', { action: 'process', capabilityId: jpeg.capability_id, sources: [source(photo)] }, signal)
-    assert.equal(converted.label, photo.name)
-    await service.run('s', { action: 'process', capabilityId: jpeg.capability_id,
-      sources: [{ ...source(photo), logicalPath: 'chosen/scan.png' }] }, signal)
+    const converted = await service.run('s', { action: 'process', capabilityId: pictures.capability_id,
+      sources: [source(photo), { ...source(photo), logicalPath: 'chosen/scan.png' }] }, signal)
+    assert.equal(converted.label, photo.name + ' (+1)')
     await service.run('s', { action: 'process', capabilityId: EXPORT, sources: [source(note), source(photo)] }, signal)
-    assert.deepEqual(plannedInputNames, [['scan.jpeg'], ['chosen/scan.png'], ['note.md', 'images/asset-2.jpeg']])
+    assert.deepEqual(plannedInputNames, [['scan.jpeg', 'chosen/scan.png'], ['note.md', 'images/asset-2.jpeg']])
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -799,11 +821,12 @@ test('multipart basenames remain distinct in Markdown and support standard escap
     assert.equal((await missing.json()).code, 'markdown_image_missing')
     assert.equal(plannedInputNames.length, 1)
 
-    const omitted = await dispatch(request('![image omitted]()', []))
+    const carrier = 'Figure: Chart ^fig-sample\n\n![image omitted]()\n\nSee @[[#^fig-sample]].'
+    const omitted = await dispatch(request(carrier, []))
     const omittedResult = await omitted.json()
     assert.equal(omitted.status, 200, JSON.stringify(omittedResult))
     assert.deepEqual(plannedInputNames.at(-1), ['note.md'])
-    assert.equal((await service.store.read('s', omittedResult.id, omittedResult.primary, signal)).bytes.toString(), 'image omitted')
+    assert.equal((await service.store.read('s', omittedResult.id, omittedResult.primary, signal)).bytes.toString(), carrier)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -878,6 +901,33 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
       assert.equal(word.bytes.toString(), header + rendered + '\n\n' + definition + 'coverchartescapedwikireference')
     }
 
+    const linked = '[See ![Diagram](images/chart.png =20x10) details](https://example.invalid/diagram)'
+    const quote = '> ![Figure](images/chart.png\n> =20x10)'
+    const footnote = 'a[^1]\n\n[^1]: ![](images/chart.png)'
+    const carrier = 'Figure: Chart ^fig-sample\n\n![image omitted]()\n\nSee @[[#^fig-sample]].'
+    markdown = Buffer.from([linked, quote, footnote, carrier].join('\n\n'))
+    for (const action of ['process', 'export'] as const) {
+      const response = await convert(action)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      const file = await service.store.read('s', result.id, result.primary, signal)
+      const target = action === 'process' ? 'images/asset-2.png' : 'images/image-1.png'
+      assert.equal(file.bytes.toString(), markdown.toString().replaceAll('images/chart.png', target)
+        .replace('\n> =20x10)', ' =20x10)') + 'chart')
+      assert.deepEqual(reads.splice(0), [...(action === 'process' ? [note] : []), '/workspace/images/chart.png'])
+    }
+
+    markdown = Buffer.from('\uFEFF前文🗺️![图](images/chart.png)🍵正文')
+    for (const action of ['process', 'export'] as const) {
+      const response = await convert(action)
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      const file = await service.store.read('s', result.id, result.primary, signal)
+      const target = action === 'process' ? 'asset-2' : 'image-1'
+      assert.equal(file.bytes.toString(), '\uFEFF前文🗺️![图](images/' + target + '.png)🍵正文chart')
+      assert.deepEqual(reads.splice(0), [...(action === 'process' ? [note] : []), '/workspace/images/chart.png'])
+    }
+
     for (const url of ['?width=640', '%2Foutside.png?width=640', '%2e%2e/outside.png#center', 'https://example.test/cover.png#center']) {
       markdown = Buffer.from('![](' + url + ')')
       for (const action of ['process', 'export'] as const) {
@@ -887,7 +937,7 @@ test('reply and Markdown conversions preserve image sizes and escaped filenames 
         assert.deepEqual(reads.splice(0), action === 'process' ? [note] : [])
       }
     }
-    assert.equal(plannedInputNames.length, 2)
+    assert.equal(plannedInputNames.length, 6)
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -1118,14 +1168,17 @@ test('reply exports reserve the whole body and enforce one image budget across r
   }
 })
 
-test('large saved Markdown skips section preview and remains downloadable', async () => {
+for (const [name, markdown] of [
+  ['large saved Markdown', Buffer.alloc(MAX_PREVIEW + 1, 'm')],
+  ['repeated shared notes', Buffer.from('# Title\n\nSee[^n]\n\n'.repeat(160) + '[^n]: ' + 'x'.repeat(20_000))],
+  ['JSON string escaping', Buffer.from('a"'.repeat(750_000))],
+] as const) test(name + ' skips oversized section preview and remains downloadable', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-large-sections-'))
   const { service } = harness(root, 'ok')
   try {
     const { routeHandler } = await import('../src/host.js')
     const dispatch = routeHandler(service)
     const id = randomUUID(), staged = await service.store.staging('s')
-    const markdown = Buffer.alloc(MAX_PREVIEW + 1, 'm')
     await mkdir(path.join(staged, 'files'), { recursive: true })
     await writeFile(path.join(staged, 'files', 'note.md'), markdown)
     await service.store.publish('s', staged, {
@@ -1145,6 +1198,97 @@ test('large saved Markdown skips section preview and remains downloadable', asyn
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a same-ID cancel during a real staged file read returns 499 to the still-connected caller', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-read-'))
+  const { service, planned } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const taskId = randomUUID()
+  const endpoint = 'http://test/api/docwen-dsh'
+  const original = nodeFs.createReadStream
+  let cancellation: Promise<Response> | undefined, streamError: string | undefined
+  const monitor = t.mock.method(nodeFs, 'createReadStream', (...args: Parameters<typeof original>) => {
+    const stream = original(...args)
+    if (path.basename(String(args[0])) === 'file0') {
+      stream.once('error', error => { streamError = error.name })
+      stream.once('data', () => {
+        cancellation = dispatch(new Request(endpoint + '?sessionId=s&action=cancel', {
+          method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+          body: JSON.stringify({ taskId }),
+        }))
+      })
+    }
+    return stream
+  })
+  syncBuiltinESMExports()
+  try {
+    const body = new FormData()
+    body.set('file0', new File([Buffer.alloc(512 * 1024)], 'a.pdf'), 'file0')
+    body.set('file1', new File(['b'], 'b.pdf'), 'file1')
+    body.set('intent', JSON.stringify({ action: 'process', capabilityId: merge.capability_id, sources: [
+      { kind: 'upload', field: 'file0', name: 'a.pdf' }, { kind: 'upload', field: 'file1', name: 'b.pdf' },
+    ] }))
+    const request = new Request(endpoint + '/upload?sessionId=s&action=run&taskId=' + taskId, {
+      method: 'POST', headers: { 'x-docwen-dsh': '1' }, body,
+    })
+    const response = await dispatch(request)
+    assert.ok(cancellation)
+    assert.deepEqual(await (await cancellation).json(), { ok: true })
+    assert.equal(request.signal.aborted, false)
+    assert.equal(streamError, 'AbortError')
+    assert.equal(response.status, 499)
+    assert.equal((await response.json()).code, 'request_cancelled')
+    assert.deepEqual(planned, [])
+    assert.equal(await service.active('s'), null)
+    assert.deepEqual(await readdir(await service.store.root('s')), [])
+  } finally {
+    monitor.mock.restore()
+    syncBuiltinESMExports()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+for (const mode of ['ok', 'awaiting-exit'] as const) {
+  test('a late cancellation preserves the settled outcome: ' + mode, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-late-cancel-'))
+    const { service, confirmExit } = harness(root, mode)
+    const id = randomUUID(), signal = new AbortController().signal
+    let cancelled = false
+    const store = service.store
+    const record = store.record.bind(store), publish = store.publish.bind(store)
+    store.record = async (...args) => {
+      if (args[3] === 'awaiting_exit') cancelled = service.cancel('s', id)
+      await record(...args)
+    }
+    store.publish = async (...args) => {
+      await publish(...args)
+      cancelled = service.cancel('s', id)
+    }
+    try {
+      const input = path.join(root, 'demo.pdf')
+      await writeFile(input, 'x')
+      const pending = service.submit('s', id, signal, async () => ({
+        intent: { action: 'process', capabilityId: merge.capability_id,
+          sources: ['file0', 'file1'].map(field => ({ kind: 'upload', field, name: field + '.pdf' })) },
+        uploads: new Map(['file0', 'file1'].map(field => [field, { path: input, size: 1 }])),
+      }))
+      if (mode === 'ok') {
+        assert.equal((await pending).id, id)
+        assert.equal((await store.get('s', id)).result.id, id)
+      } else {
+        await assert.rejects(pending, { code: 'process_exit_unconfirmed' })
+        assert.deepEqual(await service.active('s'), { id, phase: 'awaiting_exit' })
+      }
+      assert.equal(cancelled, true)
+    } finally {
+      confirmExit()
+      await service.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 test('streams multipart files into the task directory under server-assigned paths', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-upload-'))
@@ -1167,13 +1311,12 @@ test('paginates result metadata without duplicating entries after a newer public
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-pages-'))
   const store = new ResultStore(root)
   const signal = new AbortController().signal
-  const timestamp = Date.now()
+  // Unreadable manifests share the undated bucket and page by ID.
   const add = async (i: number) => {
-    const id = randomUUID()
+    const id = '00000000-0000-4000-8000-' + String(i).padStart(12, '0')
     const folder = path.join(await store.root('s', true), id)
     await mkdir(path.join(folder, 'files'), { recursive: true })
     await writeFile(path.join(folder, 'result.json'), '{')
-    await utimes(folder, new Date(timestamp + i * 1000), new Date(timestamp + i * 1000))
     return id
   }
   try {
@@ -1284,13 +1427,13 @@ test('unloading removes private task staging if its previously uncertain exit is
 })
 
 for (const mode of ['ok', 'fail', 'cancel'] as const)
-  test('mixed layout task: ' + mode, async () => {
+  test('ordered PDF merge: ' + mode, async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-layout-'))
-    const { service, planned } = harness(root, mode),
+    const { service, planned, launches } = harness(root, mode),
       signal = new AbortController().signal,
       id = randomUUID()
     try {
-      const names = ['z.pdf', 'b.ofd', 'a.pdf']
+      const names = ['z.pdf', 'b.pdf', 'a.pdf']
       const uploads = new Map()
       for (const [i] of names.entries()) {
         const field = 'file' + i
@@ -1301,7 +1444,7 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
       const input = {
         intent: {
           action: 'process',
-          capabilityId: MIXED,
+          capabilityId: merge.capability_id,
           sources: names.map((name, i) => ({ kind: 'upload', field: 'file' + i, name })),
           options: {},
         },
@@ -1317,7 +1460,8 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
       if (mode === 'ok') {
         const group = await result
         assert.equal(group.id, id)
-        assert.deepEqual(planned, [convert.capability_id, merge.capability_id])
+        assert.deepEqual(planned, [merge.capability_id])
+        assert.equal(launches(), 2, 'one catalog probe and one execution session')
         assert.deepEqual(
           group.files.map((f) => f.path),
           ['document.pdf'],
@@ -1341,8 +1485,10 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         await service.store.remove('s', bad)
         await service.store.remove('s', id)
       } else {
-        await assert.rejects(result, mode === 'fail' ? /OFD conversion failed/ : /conversation was closed/)
-        assert.deepEqual(planned, [convert.capability_id])
+        if (mode === 'fail') await assert.rejects(result, (error: Error) =>
+          error.cause instanceof MachineError && error.cause.code === 'merge_failed' && error.cause.terminal === 'failed')
+        else await assert.rejects(result, /conversation was closed/)
+        assert.deepEqual(planned, [merge.capability_id])
       }
       assert.deepEqual(await readdir(await service.store.root('s')), [])
       assert.equal(await service.active('s'), null)
@@ -1491,7 +1637,7 @@ for (const [extension, media, kind, role, preferred] of [
   ['png', 'image/png', 'resource', 'image', false],
 ] as const) {
   test(`native delivery includes ordered ${extension} peers (preferred second: ${preferred})`, async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-peer-delivery-'))
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-peer-delivery-')))
     const { service } = harness(root, 'ok')
     const signal = new AbortController().signal
     try {
@@ -1517,7 +1663,7 @@ for (const [extension, media, kind, role, preferred] of [
         entries.push({ artifact_id: 'audit', role: 'supplementary', ordinal: 2, preferred: false })
       }
       const bundle = { ...peerSplit, artifacts: artifacts.reverse(), entries: entries.reverse() }
-      const collection = await collectBundle(bundle, bundle.task_id, producer, outputs, undefined, signal)
+      const collection = await collectFixture(bundle, producer, outputs, undefined, signal)
       assert.equal(collection.primary, ids[preferred ? 1 : 0])
       const result = { ...collection, id: randomUUID(), label: 'Split PDF', created: new Date().toISOString(), warnings: [] }
       await service.store.publish('s', staging, result, signal)
@@ -1535,3 +1681,196 @@ for (const [extension, media, kind, role, preferred] of [
     }
   })
 }
+
+for (const reason of ['cancel', 'deadline', 'close', 'dispose', 'attachments']) {
+  test('pending history reads release the operation on ' + reason, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-events-'))
+    const { service } = harness(root, 'ok')
+    const deadline = new AbortController(), caller = new AbortController()
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 300_000 ? deadline.signal : timeout(ms))
+    let start!: () => void, late!: (e: Error) => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    service.ports.sessionQuery.readSession = () => new Promise<never>((_, reject) => { late = reject; start() })
+    const id = randomUUID()
+    try {
+      const outcome = assert.rejects(reason === 'attachments' ? service.attachments('s', caller.signal)
+        : service.submit('s', id, caller.signal, async () => ({ intent: { action: 'export', messageIds: ['reply'] } })),
+      reason === 'cancel' ? { code: 'request_cancelled' } : reason === 'deadline' ? { code: 'task_timeout' }
+        : reason === 'dispose' ? /stopped/ : reason === 'close' ? /closed/ : /aborted/i)
+      await Promise.race([started, outcome])
+      if (reason === 'cancel') assert.equal(service.cancel('s', id), true)
+      if (reason === 'deadline') deadline.abort(new DOMException('Timeout', 'TimeoutError'))
+      if (reason === 'close') service.closeSession('s')
+      if (reason === 'attachments') caller.abort()
+      const disposal = reason === 'dispose' ? service.dispose() : undefined
+      await Promise.race([Promise.all([outcome, disposal]), new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Blocked on history')), 1500).unref())])
+      assert.equal(await service.active('s'), null)
+      assert.deepEqual(await readdir(await service.store.root('s', true)), [])
+    } finally {
+      late?.(new Error('History eventually failed'))
+      await service.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test('embedded PNGs in saved Markdown and replies never require a linked file', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-embedded-'))
+  const { service, plannedInputNames, plannedOptions } = harness(root, 'ok')
+  const signal = new AbortController().signal
+  try {
+    const uri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAGCAIAAABvrngfAAAAFElEQVR4nGNkYPjPgAqYGDAANYUAca8BC7fe9+IAAAAASUVORK5CYII='
+    const markdown = '![Chart](' + uri + ')\n\n![[' + uri + '|Map]]'
+    const id = randomUUID(), staged = await service.store.staging('s')
+    await mkdir(path.join(staged, 'files'))
+    await writeFile(path.join(staged, 'files', 'note.md'), markdown)
+    await service.store.publish('s', staged, {
+      id, label: 'Embedded images', primary: 'note', created: new Date().toISOString(), warnings: [],
+      files: [{ id: 'note', path: 'note.md', media: MARKDOWN, kind: 'document', bytes: markdown.length, sha256: hash(Buffer.from(markdown)) }],
+      entries: [{ artifact_id: 'note', role: 'primary', ordinal: 0, preferred: true }], relations: [],
+    }, signal)
+    service.ports.sessionQuery.readSession = async () => ({ events: [
+      { type: 'turn/start' },
+      { type: 'assistant/message', surfaceOp: 'append',
+        data: { message: { id: 'reply', content: [{ type: 'text', text: markdown }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ] })
+    assert.equal((await service.preview('s', 'reply', signal)).imageCount, 2)
+    for (const intent of [
+      { action: 'process', capabilityId: EXPORT, sources: [{ kind: 'result', resultId: id, artifactId: 'note' }] },
+      { action: 'export', messageIds: ['reply'] },
+    ]) {
+      const result = await service.run('s', intent, signal)
+      const { bytes } = await service.store.read('s', result.id, result.primary, signal)
+      assert.equal(bytes.toString().trim(), markdown)
+    }
+    assert.deepEqual(plannedInputNames, [['note.md'], ['Conversation.md']])
+    for (const options of plannedOptions) assert.equal(options.markdown_resource_bindings, undefined)
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('busy cleanup keeps work and upload receipts without changing committed results or deletion', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-busy-'))
+  const { service } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const signal = new AbortController().signal
+  const id = randomUUID()
+  const session = await service.store.root('s', true)
+  const original = fs.rm
+  const busy = t.mock.method(fs, 'rm', async (...args: Parameters<typeof original>) => {
+    if (path.dirname(String(args[0])) === session) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    return original(...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await service.submit('s', id, signal, async (_, stage) => {
+      const upload = await stage()
+      const sources = [{ kind: 'upload', field: 'file0', name: 'a.pdf' }, { kind: 'upload', field: 'file1', name: 'b.pdf' }]
+      const uploads = new Map()
+      for (const { field } of sources) {
+        const file = path.join(upload, field)
+        await writeFile(file, field === 'file0' ? 'a' : 'b')
+        uploads.set(field, { path: file, size: 1 })
+      }
+      return { intent: { action: 'process', capabilityId: merge.capability_id, sources }, uploads }
+    })
+    assert.ok(result.warnings.includes('cleanup_pending'))
+    assert.equal((await service.store.get('s', id)).result.warnings.includes('cleanup_pending'), false)
+    assert.equal((await service.store.read('s', id, result.primary, signal)).bytes.toString(), 'ab')
+    assert.equal((await new ResultStore(root).status('s')).cleanupPending, true)
+    const url = 'http://test/api/docwen-dsh?sessionId=s&action='
+    const remove = () => dispatch(new Request(url + 'delete', {
+      method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ resultId: id }),
+    }))
+    const response = await remove()
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, warning: 'cleanup_pending' })
+    assert.deepEqual((await service.list('s', signal)).results, [])
+    assert.notEqual((await remove()).status, 200)
+    const status = await (await dispatch(new Request(url + 'status'))).json()
+    assert.equal(status.cleanupPending, true)
+    assert.equal((await service.store.status('other')).cleanupPending, false)
+    const files = await readdir(session)
+    const receipts = files.filter(name => name.startsWith('.cleanup-'))
+    assert.equal(receipts.length, 3)
+    const paths = new Set<string>()
+    for (const name of receipts) {
+      const row = JSON.parse(await readFile(path.join(session, name), 'utf8'))
+      assert.equal(row.state, 'cleanup_pending')
+      assert.equal(row.id, id)
+      assert.equal(row.code, 'EBUSY')
+      assert.ok(files.includes(row.directory))
+      assert.ok(row.identity)
+      paths.add(row.directory)
+    }
+    assert.equal(paths.size, 3)
+  } finally {
+    busy.mock.restore()
+    syncBuiltinESMExports()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unconfirmed children retain both directories, ownership and capacity across plugin replacement', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-held-'))
+  const { service, confirmExit } = harness(root, 'awaiting-exit')
+  const replacement = harness(root, 'ok')
+  const signal = new AbortController().signal
+  const id = randomUUID()
+  try {
+    await assert.rejects(service.submit('s', id, signal, async (_, stage) => {
+      await stage()
+      return { intent: { action: 'process', capabilityId: merge.capability_id, sources: [{ kind: 'workspace', path: 'demo.pdf' }] } }
+    }), { code: 'process_exit_unconfirmed' })
+    for (const key of ['b', 'c', 'd']) await assert.rejects(service.catalog(key, signal), { code: 'process_exit_unconfirmed' })
+    await service.dispose()
+    const storage = await service.store.root('s')
+    const folders = await readdir(storage)
+    assert.equal(folders.length, 2)
+    for (const name of folders) {
+      const record = JSON.parse(await readFile(path.join(storage, name, '.awaiting-exit.json'), 'utf8'))
+      assert.equal(record.id, id)
+      assert.equal(record.state, 'awaiting_exit')
+      assert.equal(record.directory, name)
+    }
+    assert.deepEqual(await replacement.service.active('s'), { id, phase: 'awaiting_exit' })
+    await assert.rejects(replacement.service.catalog('s', signal), { code: 'process_exit_unconfirmed' })
+    await assert.rejects(replacement.service.catalog('e', signal), /checking other installations/)
+    assert.equal(replacement.launches(), 0)
+    confirmExit()
+    assert.equal(await replacement.service.active('s'), null)
+    assert.deepEqual(await readdir(storage), [])
+    await replacement.service.catalog('e', signal)
+    assert.equal(replacement.launches(), 1)
+  } finally {
+    confirmExit()
+    await service.dispose()
+    await replacement.service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an exchanged staging directory is never removed by a stale cleanup handle', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'docwen-stale-'))
+  try {
+    const store = new ResultStore(home)
+    const id = randomUUID(), folder = await store.reserve('s', id)
+    await fs.rename(folder.path, folder.path + '-old')
+    await mkdir(folder.path)
+    const other = path.join(folder.path, 'keep')
+    await writeFile(other, 'keep')
+    assert.equal(await store.release('s', id, folder), false)
+    assert.equal(await readFile(other, 'utf8'), 'keep')
+    assert.equal((await store.status('s')).cleanupPending, true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

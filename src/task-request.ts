@@ -96,6 +96,15 @@ function source(value: unknown, uploadsAllowed: boolean): RemoteSource | UploadS
     default: invalid('Unsupported DocWen source.')
   }
 }
+
+// Keep default choices absent on the wire. Core resolves inherited OCR placement
+// for inline images. The spreadsheet route uses a different OCR switch.
+export function allowedOcrChoice(options: Json, name: string, value: unknown): boolean {
+  if (name === 'ocr_placement' && value === 'image_md') return options.image_mode !== 'base64'
+  if (name === 'recognize_tables' && value === true) return (options.recognize_text ?? options.to_md_enable_ocr) === true
+  return true
+}
+
 export function parseTaskRequest(value: unknown, uploadsAllowed?: false): TaskRequest<RemoteSource>
 export function parseTaskRequest(value: unknown, uploadsAllowed: boolean): TaskRequest
 export function parseTaskRequest(value: unknown, uploadsAllowed = false): TaskRequest {
@@ -107,6 +116,8 @@ export function parseTaskRequest(value: unknown, uploadsAllowed = false): TaskRe
   }
   if (args.action === 'process') {
     keys(args, ['action', 'capabilityId', 'sources', 'options'])
+    if (Object.entries(options).some(([key, value]) => !allowedOcrChoice(options, key, value)))
+      invalid('Check OCR settings for the selected image output and text recognition mode.')
     return { action: 'process', capabilityId: identifier(args.capabilityId),
       sources: bounded(args.sources, item => source(item, uploadsAllowed)), options }
   }

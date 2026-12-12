@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { hash, IMAGE_MEDIA, IMAGE_TYPES, imageTargets } from './documents.js'
+import { hash, IMAGE_MEDIA, IMAGE_TYPES, linkedImageTargets } from './documents.js'
 import { DocWenIssue } from './issues.js'
 import { MAX_DOCUMENT } from './limits.js'
 import { object, objects, text } from './machine.js'
@@ -217,7 +217,7 @@ export async function replyImages(
   scope: WorkspaceScope, budget: { images: number; bytes: number }, signal: AbortSignal,
 ): Promise<ResolvedImage[]> {
   const targets = new Map<string, Set<string>>()
-  for (const { token, url } of imageTargets(markdown)) {
+  for (const { token, url } of linkedImageTargets(markdown)) {
     let tokens = targets.get(url)
     if (!tokens) {
       if (targets.size >= budget.images) throw new DocWenIssue('too_many_input_files')
