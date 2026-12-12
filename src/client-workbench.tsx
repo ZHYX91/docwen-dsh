@@ -147,7 +147,7 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       {!choices.length && <p>{t('This DocWen installation offers no operation for this combination of files.',
         '这组文件没有匹配的操作。请换一种文件，或分开处理。')}</p>}
       {layout && !choices.some(c => c.capability_id === LAYOUT_MERGE || c.operation === 'merge' && c.output_media_types.includes('application/pdf')) &&
-        <p>{t('Unavailable in this DocWen installation: ', '当前 DocWen 缺少可用操作：')}
+        <p>{t('Unavailable in this DocWen installation: ', '当前安装的博文简记缺少可用操作：')}
           {pdfMerge ? missingRoutes.join(', ') : t('PDF merge','PDF 合并')}</p>}
       {operation && availability && <div key={operation.capability_id}>
         <OperationOptions t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog} availability={availability}

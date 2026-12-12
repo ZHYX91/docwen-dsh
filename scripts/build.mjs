@@ -14,6 +14,12 @@ const [host, browser] = await Promise.all([
   }),
 ])
 
+const includesMachine = ({ metafile }) => Object.values(metafile.outputs)
+  .some(output => Object.keys(output.inputs).some(input => input.includes('node_modules/@zhyx91/docwen-machine-client/')))
+if (!includesMachine(host) || includesMachine(browser)) {
+  throw new Error('Only the host bundle must contain the Machine client.')
+}
+
 const bundledPackages = new Set()
 for (const { metafile } of [host, browser]) {
   for (const output of Object.values(metafile.outputs)) {

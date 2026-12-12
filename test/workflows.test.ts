@@ -7,11 +7,12 @@ import { PassThrough } from 'node:stream'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
-import { collectBundle, hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
+import { hello, plan, capability, runFixture, collectFixture } from './machine-fixture.js'
+import { hash, imageTargets, isolateReplyMarkdown, portablePath, readResultFile, sections } from '../src/documents.js'
 import { replyImages } from '../src/history.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from '../src/limits.js'
 import { bindImagePaths } from '../src/inputs.js'
-import { IMPORT, MARKDOWN, runMachine } from '../src/machine.js'
+import { IMPORT, MARKDOWN } from '../src/machine.js'
 
 test('selects inline and reference-style images but leaves code and ordinary links alone', () => {
   const markdown = '![Photo](<a b.png>)\n\n![Other][photo]\n\n[photo]: refs/image.png\n\n`![Code](hidden.png)`\n[Link](something.png)'
@@ -262,7 +263,7 @@ test('collects a Markdown bundle with relative media and detects tampering befor
       entries: [{ artifact_id: 'main', role: 'primary', ordinal: 0, preferred: true }],
       relations: [{ type: 'resource_of', role: 'image', source_artifact_id: 'img', target_artifact_id: 'main' }],
     }
-    const result = await collectBundle(bundle, 'task', staging, output, MARKDOWN, signal)
+    const result = await collectFixture(bundle, staging, output, MARKDOWN, signal)
     assert.equal(result.primary, 'main')
     const bytes = await readResultFile(output, result.files[0], signal)
     const linkedOutput = path.join(root, 'linked-result')
@@ -745,14 +746,13 @@ test('cancels the accepted task and waits for the process range before returning
     const reply = (result: unknown) => send({ id: request.id, result })
     switch (request.method) {
       case 'initialize':
-        reply({ protocol: { name: 'docwen.machine', major: 2, minor: 0 }, server: { name: 'DocWen' },
-          artifact_bundle_schema: 'docwen.artifact_bundle.v3' })
+        reply(hello)
         break
       case 'capability/list':
-        reply({ capabilities: [{ capability_id: IMPORT, availability: 'available', options_schema: { properties: {} } }] })
+        reply({ capabilities: [capability(IMPORT)] })
         break
       case 'task/plan':
-        reply({ plan_id: 'plan', capability_id: IMPORT })
+        reply(plan(IMPORT))
         break
       case 'task/execute':
         reply({ task_id: 'task', state: 'accepted' })
@@ -760,19 +760,19 @@ test('cancels the accepted task and waits for the process range before returning
         break
       case 'task/cancel':
         assert.equal(request.params.task_id, 'task')
-        reply({})
-        send({ method: 'task/cancelled', params: { task_id: 'task', sequence: 1 } })
+        reply({ task_id: 'task', state: 'cancellation_requested' })
+        send({ method: 'task/cancelled', params: { task_id: 'task', sequence: 1, reason: 'cancel', diagnostics: [] } })
         break
       default:
         throw new Error('Unexpected Machine call')
     }
   })
   let settled = false
-  const outcome = assert.rejects(runMachine({
+  const outcome = assert.rejects(runFixture({
     stdin, stdout, done,
     terminate: () => { stdin.end() },
     waitForExit: () => { started(); return exitConfirmation },
-  }, IMPORT, [], 'stage', {}, controller.signal), /Cancelled by test/).finally(() => { settled = true })
+  }, IMPORT, [], {}, controller.signal), /Cancelled by test/).finally(() => { settled = true })
   try {
     await Promise.race([checkingExit, outcome.then(() => { throw new Error('Operation settled before checking process exit.') })])
     // Give a prematurely returned result a turn to settle while confirmation is still held.

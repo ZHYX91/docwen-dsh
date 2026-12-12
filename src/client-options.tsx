@@ -128,7 +128,7 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
 }) {
   const id = useId()
   const label = fieldName(name, t)
-  const automatic = t('DocWen default', '使用 DocWen 默认设置')
+  const automatic = t('DocWen default', '使用博文简记默认设置')
   if (spec.type === 'object') {
     return <fieldset><legend><label><input type="checkbox" checked={value !== undefined}
       onChange={e => { setDraft(undefined); setValue(e.target.checked ? {} : undefined) }} /> {label}</label></legend>
@@ -147,7 +147,7 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
     const defaultLabel = choices.find(choice => choice.value === spec.default)?.label
     const unavailable = value !== undefined && !choices.some(choice => choice.value === value)
     const message = unavailable ? t('The selected option is unavailable. Choose an available option or DocWen default.',
-      '已选项不可用。请选择可用选项或使用 DocWen 默认设置。') : ''
+      '已选项不可用。请选择可用选项或使用博文简记默认设置。') : ''
     control = <select id={id} required={required} value={value === undefined ? '' : String(value)}
       aria-invalid={unavailable} aria-describedby={unavailable ? id + '-unavailable' : undefined}
       ref={select => { select?.setCustomValidity(message) }}

@@ -1,3 +1,5 @@
+import { isPortablePath } from './machine-stage.js'
+import type { StagedBundle } from '@zhyx91/docwen-machine-client'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
@@ -20,11 +22,7 @@ export function hash(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-export function isPortablePath(name: string): boolean {
-  return name.length <= 1024 && !name.split('/').some(segment =>
-    segment === '' || segment === '.' || segment === '..' || /[\\:\x00-\x1f<>|"*?]/u.test(segment) ||
-    /[. ]$/u.test(segment) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(segment))
-}
+export { isPortablePath }
 
 export function portablePath(value: unknown): string {
   const name = text(value)
@@ -876,23 +874,14 @@ function graph(files: ResultFile[], rawEntries: unknown, rawRelations: unknown) 
 }
 
 export async function collectBundle(
-  bundle: Json, taskId: string, staging: string, destination: string, expectedMedia: string | undefined, signal: AbortSignal,
+  { bundle, captures }: StagedBundle, destination: string, expectedMedia: string | undefined, signal: AbortSignal,
 ): Promise<Pick<Result, 'files' | 'primary'> & { entries: ResultEntry[]; relations: ResultRelation[] }> {
   signal.throwIfAborted()
-  const producer = object(bundle.producer)
-  identifier(bundle.bundle_id)
-  text(producer.product_version)
-  if (bundle.schema !== 'docwen.artifact_bundle.v3' || bundle.task_id !== taskId ||
-      producer.name !== 'DocWen' || producer.machine_protocol !== 'docwen.machine.v2' ||
-      !['docwen.artifact_layout.v1', 'docwen.document_node.v1'].includes(text(bundle.layout_schema))) {
-    throw new Error('DocWen returned an incompatible artifact bundle.')
-  }
-  const artifacts = objects(bundle.artifacts)
-  const files = artifacts.map(a => describeFile(a.artifact_id, a.logical_path, a.media_type, a.sha256, a.size_bytes,
-    text(a.kind), text(a.suggested_name)))
-  const locators = artifacts.map(a => portablePath(a.locator))
+  const files = bundle.artifacts.map(a => describeFile(a.artifact_id, a.logical_path, a.media_type, a.sha256, a.size_bytes,
+    a.kind, a.suggested_name))
+  // The client checked the wire graph. Apply DSH's portable saved-file rules before any write.
   verifyFiles(files)
-  verifyPaths(locators)
+  verifyResultSize(files)
   const resultGraph = graph(files, bundle.entries, bundle.relations)
   const first = files.find(file => file.id === resultGraph.primary)!
   if (expectedMedia && (first.media !== expectedMedia || first.kind !== 'document' ||
@@ -900,15 +889,14 @@ export async function collectBundle(
       (expectedMedia === DOCX && files.length !== 1))) {
     throw new Error('DocWen did not return the expected primary document.')
   }
-  verifyResultSize(files)
-
-  const sourceRoot = await realpath(staging)
   const destRoot = await realpath(destination)
-  for (const [index, file] of files.entries()) {
+  if (destRoot !== destination || !(await lstat(destination)).isDirectory())
+    throw new Error('The result directory has been redirected.')
+  for (const file of files) {
     signal.throwIfAborted()
-    const source = await fileWithin(sourceRoot, path.join(sourceRoot, ...locators[index].split('/')))
-    const data = await readLimited(source, file.bytes, signal)
-    if (data.length !== file.bytes || hash(data) !== file.sha256) throw new Error('An output does not match its verified digest.')
+    const data = captures.get(file.id)?.handle
+    if (!Buffer.isBuffer(data) || data.length !== file.bytes || hash(data) !== file.sha256)
+      throw new Error('An output does not match its verified digest.')
     let directory = destRoot
     const parts = file.path.split('/')
     const name = parts.pop()!

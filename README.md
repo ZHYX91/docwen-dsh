@@ -68,7 +68,9 @@ For an ordered merge with explicit input files:
 
 ## Build and verify from source
 
-Use Node `^24.22.3 || >=26.13.1` in the checkout.
+Use Node `^24.22.3 || >=26.13.1` in the checkout. The Machine client archive in `vendor/` is pinned in the npm lockfile and bundled into the host plugin. Building does not require a Core checkout.
+
+The test fixtures under `contracts/` are distributed separately under [AGPL-3.0-or-later](contracts/LICENSE). The plugin package excludes them.
 
 ```sh
 npm ci

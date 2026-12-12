@@ -10,6 +10,11 @@ export const LAYOUT_MERGE = 'docwen-dsh.merge-layouts'
 export type Options = Record<string, unknown>
 export interface OptionDrafts { [name: string]: string | OptionDrafts }
 export type Text = (en: string, zh: string) => string
+
+// Harness exposes one Chinese message slot. Respect the active script for the product name.
+export function chineseName(message: string, locale: string): string {
+  return /^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/iu.test(locale) ? message.replace('博文简记', '博文簡記') : message
+}
 export interface Schema {
   type?: string
   properties?: Record<string, Schema>

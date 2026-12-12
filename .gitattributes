@@ -4,3 +4,5 @@
 /LICENSE text eol=lf
 /cordis.patch.yml text eol=lf
 /package.json text eol=lf
+/contracts/** -text
+/vendor/*.tgz binary

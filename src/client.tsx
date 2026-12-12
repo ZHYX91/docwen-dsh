@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { DocumentSection, Result, ResultFile } from './documents.js'
-import { api, available, EXPORT, json, resultItem, resultTime, savedResultTitle, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
+import { api, available, chineseName, EXPORT, json, resultItem, resultTime, savedResultTitle, type Catalog, type Job, type Options, type Reply, type Text } from './client-model.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
 import { closedResult, hasUnconfirmedJobs, isRunConnectionIssue, SessionBinding } from './client-session.js'
@@ -33,7 +33,7 @@ interface Client {
 function useText(locale: Locale): Text {
   const subscribe = useCallback((fn: () => void) => locale.subscribe(fn), [locale])
   const active = useSyncExternalStore(subscribe, () => locale.getLocale().active)
-  return useCallback((en, zh) => locale.resolveText({ en, zh }), [locale, active])
+  return useCallback((en, zh) => locale.resolveText({ en, zh: chineseName(zh, active) }), [locale, active])
 }
 function useBinding(binding: SessionBinding) { return useSyncExternalStore(binding.subscribe, binding.snapshot) }
 function ConnectionNotice({ connection, retry, t }: {
@@ -48,8 +48,8 @@ function ConnectionNotice({ connection, retry, t }: {
   </div>
   return <p role="status" data-docwen-connection={connection.status}>
     {connection.status === 'ready'
-      ? t('DocWen is connected.', 'DocWen 已连接。')
-      : t('Checking connection to DocWen…', '正在检查 DocWen 连接…')}
+      ? t('DocWen is connected.', '已连接到 DocWen · 博文简记。')
+      : t('Checking connection to DocWen…', '正在检查与 DocWen · 博文简记 的连接…')}
     {connection.status === 'ready' && connection.version ? ' ' + connection.version : ''}
   </p>
 }
@@ -60,7 +60,7 @@ function ExportForm({ binding, catalog, replies, t, scope = 'combined' }: { bind
   const options = state.exportOptions[scope] ?? (cap?.options_schema.properties?.proofread ? { proofread: {} } : {})
   const setOptions = (options: Options) => binding.updateExportOptions(scope, options)
   const drafts = state.exportOptionDrafts[scope] ?? {}
-  if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前 DocWen 未提供 Markdown 转 Word。')}</p>
+  if (!cap) return <p>{t('Markdown-to-Word export is unavailable in this DocWen installation.', '当前安装的博文简记未提供 Markdown 转 Word。')}</p>
   const availability = checkOptionAvailability(cap.options_schema, options, drafts)
   const blocked = availability.unavailable.length > 0 || !replies.length || hasUnconfirmedJobs(state.jobs)
   return <form onSubmit={e => {
@@ -348,7 +348,7 @@ function Panel({ binding, locale, inputActions }: View) {
         busy={busy || !isReady} selectingSection={selectingSection} t={t}/>
     </div>}
     {busy && (state.active?.phase === 'awaiting_exit'
-      ? <p role="status">{t('Waiting for DocWen to stop…', '正在等待 DocWen 停止…')}</p>
+      ? <p role="status">{t('Waiting for DocWen to stop…', '正在等待博文简记停止…')}</p>
       : <p role="status">{t('Processing…','正在处理…')} <progress value={percent} max={100}/>{' '}
         <button type="button" disabled={state.stopping} onClick={() => void binding.cancel()}>{t('Cancel','取消')}</button></p>)}
     {state.jobs.length > 0 && <div><ul>{state.jobs.map((job,i) => <li key={i}>{job.label} · {statusText(job,t)} {job.error && issueMessage(job.error, t)}</li>)}</ul>

@@ -3,3 +3,4 @@ dist/
 coverage/
 *.tgz
 *.tsbuildinfo
+!vendor/zhyx91-docwen-machine-client-0.1.0.tgz

@@ -777,3 +777,12 @@ test('deleting one result clears only its view state and only after server succe
   assert.equal(binding.snapshot().resultViews.one, undefined)
   assert.equal(binding.snapshot().resultViews.two.sectionIndex, 1)
 })
+
+test('Chinese product name follows the active script without changing the panel name', async () => {
+  const { chineseName } = await import('../src/client-model.js')
+  assert.equal(chineseName('DocWen · 博文简记', 'zh-CN'), 'DocWen · 博文简记')
+  for (const locale of ['zh-Hant', 'zh-TW', 'zh_HK', 'zh-Hant-MO']) {
+    assert.equal(chineseName('DocWen · 博文简记', locale), 'DocWen · 博文簡記')
+    assert.equal(chineseName('DocWen', locale), 'DocWen')
+  }
+})

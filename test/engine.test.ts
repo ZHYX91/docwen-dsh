@@ -1,18 +1,25 @@
+import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { spawn } from 'node:child_process'
 import { test } from 'node:test'
 
 import { collectBundle, hash, readResult, readResultFile, snapshot } from '../src/documents.js'
-import { discoverMachine, runMachine, type ManagedProcess } from '../src/machine.js'
+import { hello, plan, capability, completed, runFixture, collectFixture } from './machine-fixture.js'
+import { discoverMachine, type ManagedProcess } from '../src/machine.js'
 import { DocWenIssue } from '../src/issues.js'
 import { MAX_DOCUMENT, MAX_RESULT } from '../src/limits.js'
 
 type Json = Record<string, unknown>
 const signal = new AbortController().signal
+
+function machineFailure(code: string, terminal?: string) {
+  return (error: unknown) => error instanceof DocWenIssue && error.cause instanceof MachineError &&
+    error.cause.code === code && error.cause.terminal === terminal && error.cause.close?.stopped === true
+}
 
 function peer(reply: (request: Json, send: (message: Json) => void) => void): ManagedProcess {
   const stdin = new PassThrough()
@@ -29,23 +36,22 @@ function peer(reply: (request: Json, send: (message: Json) => void) => void): Ma
   stdin.on('data', (chunk: Buffer) => {
     const request = JSON.parse(chunk.subarray(chunk.indexOf('\r\n\r\n') + 4).toString())
     if (request.method === 'initialize') {
-      return send({ id: request.id, result: { protocol: { name: 'docwen.machine', major: 2, minor: 0 },
-        server: { name: 'DocWen' }, artifact_bundle_schema: 'docwen.artifact_bundle.v3' } })
+      return send({ id: request.id, result: hello })
     }
     reply(request, send)
   })
-  return { stdin, stdout, done, terminate: () => { stdin.end() }, waitForExit: async () => { await done; return true } }
+  return { stdin, stdout, stderr: Readable.from([]), done, terminate: () => { stdin.end() }, waitForExit: async () => { await done; return true } }
 }
 
 test('accepts only the canonical Machine v2 header and BOM-free UTF-8 payload', async (t) => {
-  const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'ordinary rejection' } }))
+  const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: '1', error: { code: -32602, message: 'ordinary rejection' } }))
   const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), payload])
   for (const [name, header, body, expected] of [
-    ['canonical rejection', `Content-Length: ${payload.length}`, payload, /ordinary rejection/],
-    ['lowercase header', `content-length: ${payload.length}`, payload, /Invalid Machine frame/],
-    ['overlong header', 'X'.repeat(65), payload, /Invalid Machine frame header/],
-    ['oversized response', 'Content-Length: 16777217', payload, /16 MiB/],
-    ['UTF-8 BOM', `Content-Length: ${bom.length}`, bom, SyntaxError],
+    ['canonical rejection', `Content-Length: ${payload.length}`, payload, 'rpc_error'],
+    ['lowercase header', `content-length: ${payload.length}`, payload, 'invalid_frame_header'],
+    ['overlong header', 'X'.repeat(65), payload, 'frame_header_too_large'],
+    ['oversized response', 'Content-Length: 16777217', payload, 'frame_too_large'],
+    ['UTF-8 BOM', `Content-Length: ${bom.length}`, bom, 'invalid_frame_payload'],
   ] as const) {
     await t.test(name, async () => {
       const stdin = new PassThrough(), stdout = new PassThrough()
@@ -57,11 +63,9 @@ test('accepts only the canonical Machine v2 header and BOM-free UTF-8 payload', 
         stdout.write(body)
       })
       const child = { stdin, stdout, done, terminate: () => stdin.end(), waitForExit: async () => { await done; return true } }
-      await assert.rejects(discoverMachine(child, signal), (error: unknown) => {
+      await assert.rejects(discoverMachine(() => ({ ...child, stderr: Readable.from([]) }), signal, performance.now() + 3000), (error: unknown) => {
         assert.ok(error instanceof DocWenIssue)
-        assert.equal(error.code, 'docwen_unavailable')
-        if (expected instanceof RegExp) assert.match(String(error.cause), expected)
-        else assert.ok(error.cause instanceof expected)
+        assert.equal((error.cause as { code: string }).code, expected)
         return true
       })
     })
@@ -72,27 +76,27 @@ test('reports the same 16 MiB limit before sending an oversized task plan', asyn
   const seen: unknown[] = []
   const child = peer(({ id, method }, send) => {
     seen.push(method)
-    send({ id, result: { capabilities: [{ capability_id: 'merge.pdf.documents', availability: 'available', options_schema: { properties: { label: {} } } }] } })
+    send({ id, result: { capabilities: [{ ...capability('merge.pdf.documents'), options_schema: { type: 'object', additionalProperties: false, properties: { label: { type: 'string' } } } }] } })
   })
-  await assert.rejects(runMachine(child, 'merge.pdf.documents', [], os.tmpdir(), { label: 'x'.repeat(16 * 1024 * 1024) }, signal), /16 MiB/)
+  await assert.rejects(runFixture(child, 'merge.pdf.documents', [], { label: 'x'.repeat(16 * 1024 * 1024) }, signal), machineFailure('frame_too_large'))
   assert.deepEqual(seen, ['capability/list'])
 })
 
 test('discovers all resource catalogs through a negotiated session', async () => {
   const seen: string[] = []
-  const catalog = await discoverMachine(peer(({ id, method, params }, send) => {
+  const catalog = await discoverMachine(() => peer(({ id, method, params }, send) => {
     if (method === 'capability/list') return send({ id, result: { capabilities: [
-      { capability_id: 'validate.docx' }, { capability_id: 'convert.markdown.to_docx' },
-      { capability_id: 'convert.markdown_source.to_docx' },
+      ...['validate.docx', 'convert.markdown.to_docx', 'convert.markdown_source.to_docx'].map(capability),
     ] } })
     assert.equal(method, 'resource/list')
     const { kind } = params as { kind: string }
     seen.push(kind)
-    send({ id, result: { kind, resources: [{ id: kind }] } })
-  }), signal)
+    send({ id, result: { kind, resources: [] } })
+  }), signal, performance.now() + 3000)
   assert.deepEqual(seen, ['templates', 'numbering-schemes', 'optimizations'])
-  assert.deepEqual(catalog, { capabilities: [{ capability_id: 'validate.docx' }, { capability_id: 'convert.markdown_source.to_docx' }], templates: [{ id: 'templates' }],
-    numberingSchemes: [{ id: 'numbering-schemes' }], optimizations: [{ id: 'optimizations' }] })
+  assert.deepEqual(catalog.capabilities.map(c => c.capability_id), ['validate.docx', 'convert.markdown_source.to_docx'])
+  assert.equal(catalog.version, hello.server.version)
+  assert.deepEqual([catalog.templates, catalog.numberingSchemes, catalog.optimizations], [[], [], []])
 })
 
 test('runs a discovered limited capability and preserves input order, public options and progress', async () => {
@@ -102,24 +106,26 @@ test('runs a discovered limited capability and preserves input order, public opt
     const progress: number[] = []
     const seen: string[] = []
     const id = 'merge.pdf.documents'
-    const terminal = await runMachine(peer((request, send) => {
+    let stage = ''
+    const terminal = await runFixture(peer((request, send) => {
       const method = request.method as string
       seen.push(method)
       const respond = (result: Json) => send({ id: request.id, result })
-      if (method === 'capability/list') return respond({ capabilities: [{ capability_id: id, availability: 'limited', options_schema: { properties: {} } }] })
+      if (method === 'capability/list') return respond({ capabilities: [{ ...capability(id), availability: 'limited' }] })
       if (method === 'task/plan') {
         const params = request.params as Json
         assert.deepEqual(params.inputs, pdfs)
         assert.deepEqual(pdfs.map(f => [f.logical_path, f.kind]), [['z.pdf', 'resource'], ['a.pdf', 'resource']])
         assert.deepEqual(params.options, {})
-        return respond({ plan_id: 'plan.1', capability_id: id })
+        stage = (params.output as { staging_root: { path: string } }).staging_root.path
+        return respond(plan(id))
       }
       assert.equal(method, 'task/execute')
       respond({ state: 'accepted', task_id: 'task.1' })
-      send({ method: 'task/progress', params: { task_id: 'task.1', sequence: 1, completed: 37, total: 100 } })
-      send({ method: 'task/completed', params: { task_id: 'task.1', sequence: 2, bundle: {}, diagnostics: [] } })
-    }), id, pdfs, tmp, {}, signal, p => progress.push(p))
-    assert.equal(terminal.taskId, 'task.1')
+      send({ method: 'task/progress', params: { task_id: 'task.1', sequence: 1, completed: 37, total: 100, unit: 'percent', phase: 'conversion' } })
+      send(completed(stage))
+    }), id, pdfs, {}, signal, p => progress.push(p))
+    assert.equal(terminal.task_id, 'task.1')
     assert.deepEqual(seen, ['capability/list', 'task/plan', 'task/execute'])
     assert.deepEqual(progress, [37])
   } finally { await rm(tmp, { recursive: true, force: true }) }
@@ -127,29 +133,33 @@ test('runs a discovered limited capability and preserves input order, public opt
 
 test('does not dispatch a capability that became unavailable after earlier discovery', async () => {
   const ids: unknown[] = []
-  await assert.rejects(runMachine(peer(({ id, method }, send) => {
+  await assert.rejects(runFixture(peer(({ id, method }, send) => {
     ids.push(method)
-    send({ id, result: { capabilities: [{ capability_id: 'validate.docx', availability: 'unavailable' }] } })
-  }), 'validate.docx', [], 'staging', {}, signal), { code: 'unsupported_operation' })
+    send({ id, result: { capabilities: [{ ...capability('validate.docx'), availability: 'unavailable' }] } })
+  }), 'validate.docx', [], {}, signal), { code: 'unsupported_operation' })
   assert.deepEqual(ids, ['capability/list'])
 })
 
 test('does not accept duplicate or truncated output after the completed task', async (t) => {
   for (const kind of ['duplicate', 'truncated'] as const) {
     await t.test(kind, async () => {
-      const child = peer(({ id, method }, send) => {
+      let stage = ''
+      const child = peer(({ id, method, params }, send) => {
         if (method === 'capability/list') return send({ id, result: { capabilities: [
-          { capability_id: 'merge.pdf.documents', availability: 'available', options_schema: { properties: {} } },
+          capability('merge.pdf.documents'),
         ] } })
-        if (method === 'task/plan') return send({ id, result: { plan_id: 'p', capability_id: 'merge.pdf.documents' } })
+        if (method === 'task/plan') {
+          stage = (params as { output: { staging_root: { path: string } } }).output.staging_root.path
+          return send({ id, result: plan('merge.pdf.documents') })
+        }
         send({ id, result: { state: 'accepted', task_id: 'task.1' } })
-        const completed = { method: 'task/completed', params: { task_id: 'task.1', sequence: 1, bundle: {}, diagnostics: [] } }
-        send(completed)
-        if (kind === 'duplicate') send({ ...completed, params: { ...completed.params, sequence: 2 } })
+        const finish = completed(stage)
+        send(finish)
+        if (kind === 'duplicate') send({ ...finish, params: { ...finish.params, sequence: 3 } })
         else (child.stdout as PassThrough).write('Content-Length: 25\r\n\r\n{"jsonrpc":')
       })
-      await assert.rejects(runMachine(child, 'merge.pdf.documents', [], os.tmpdir(), {}, signal),
-        kind === 'duplicate' ? /after completion/ : /Truncated Machine frame/)
+      await assert.rejects(runFixture(child, 'merge.pdf.documents', [], {}, signal),
+        machineFailure(kind === 'duplicate' ? 'unexpected_notification' : 'frame_length_mismatch', 'completed'))
       assert.equal(await child.waitForExit(), true)
     })
   }
@@ -158,7 +168,10 @@ test('does not accept duplicate or truncated output after the completed task', a
 test('waits for the actual process pipe to close before accepting a terminal result', { timeout: 15_000 }, async (t) => {
   for (const mode of ['valid', 'duplicate', 'truncated']) {
     await t.test(mode, async () => {
-      const child = spawn(process.execPath, [path.resolve('test/fixtures/machine-terminal-tail.mjs'), mode], {
+      const temp = await mkdtemp(path.join(os.tmpdir(), 'docwen-tail-'))
+      const fixture = JSON.stringify({ hello, cap: capability('merge.pdf.documents'), plan: plan('merge.pdf.documents'), finish: completed(temp) })
+      await rm(temp, { recursive: true, force: true })
+      const child = spawn(process.execPath, [path.resolve('test/fixtures/machine-terminal-tail.mjs'), mode, fixture], {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
       const done = new Promise<{ exitCode: number | null }>((resolve, reject) => {
@@ -168,9 +181,9 @@ test('waits for the actual process pipe to close before accepting a terminal res
       const managed: ManagedProcess = { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, done,
         terminate: () => { child.kill() }, waitForExit: async () => { await done; return true } }
       try {
-        const result = runMachine(managed, 'merge.pdf.documents', [], os.tmpdir(), {}, signal)
-        if (mode === 'valid') assert.equal((await result).taskId, 'task.1')
-        else await assert.rejects(result, mode === 'duplicate' ? /after completion/ : /Truncated Machine frame/)
+        const result = runFixture(managed, 'merge.pdf.documents', [], {}, signal)
+        if (mode === 'valid') assert.equal((await result).task_id, 'task.1')
+        else await assert.rejects(result, machineFailure(mode === 'duplicate' ? 'unexpected_notification' : 'frame_length_mismatch', 'completed'))
         assert.equal((await done).exitCode, 0)
       } finally { child.kill() }
     })
@@ -179,16 +192,16 @@ test('waits for the actual process pipe to close before accepting a terminal res
 
 test('rejects a plan for a different capability before submitting it', async () => {
   const methods: unknown[] = []
-  await assert.rejects(runMachine(peer(({ id, method }, send) => {
+  await assert.rejects(runFixture(peer(({ id, method }, send) => {
     methods.push(method)
     if (method === 'capability/list') {
       return send({ id, result: { capabilities: [
-        { capability_id: 'validate.docx', availability: 'available', options_schema: { properties: {} } },
+        capability('validate.docx'),
       ] } })
     }
     assert.equal(method, 'task/plan')
-    send({ id, result: { plan_id: 'plan.1', capability_id: 'convert.docx.to_markdown' } })
-  }), 'validate.docx', [], 'staging', {}, signal), { code: 'docwen_incompatible' })
+    send({ id, result: plan('convert.docx.to_markdown') })
+  }), 'validate.docx', [], {}, signal), { code: 'docwen_incompatible' })
   assert.deepEqual(methods, ['capability/list', 'task/plan'])
 })
 
@@ -217,11 +230,12 @@ test('validates the 96 MiB output budget independently of the 32 MiB input limit
       artifact_id: id, logical_path: path, suggested_name: path, locator: path, kind,
       media_type: media, size_bytes: bytes, sha256,
     }))
-    return collectBundle({
+    return collectBundle({ bundle: {
       task_id: 'merge.1', bundle_id: 'bundle.1', schema: 'docwen.artifact_bundle.v3', layout_schema: 'docwen.artifact_layout.v1',
       producer: { name: 'DocWen', machine_protocol: 'docwen.machine.v2', product_version: 'fixture' },
       artifacts, entries, relations,
-    }, 'merge.1', staging, destination, 'application/pdf', signal)
+    } as import('@zhyx91/docwen-machine-client').Bundle, captures: new Map(), diagnostics: [],
+      metrics: { duration_ms: 0, input_bytes: 0, output_bytes: 0 } }, destination, 'application/pdf', signal)
   }
 
   try {
@@ -266,10 +280,10 @@ test('preserves every ordered resource entry, physical-page relation and nested 
     const bundle = { bundle_id: 'bundle.1', task_id: 'task.1', schema: 'docwen.artifact_bundle.v3',
       layout_schema: 'docwen.artifact_layout.v1', producer: { name: 'DocWen', product_version: 'v', machine_protocol: 'docwen.machine.v2' },
       artifacts, entries, relations }
-    await assert.rejects(collectBundle({ ...bundle, entries: entries.map(e => ({ ...e, preferred: true })) }, 'task.1', staging, output, undefined, signal), /preference/)
+    await assert.rejects(collectFixture({ ...bundle, entries: entries.map(e => ({ ...e, preferred: true })) }, staging, output, undefined, signal), /preference/)
     assert.deepEqual(await readdir(output), [])
-    await assert.rejects(collectBundle({ ...bundle, relations: [] }, 'task.1', staging, output, undefined, signal), /disconnected/)
-    const collected = await collectBundle(bundle, 'task.1', staging, output, undefined, signal)
+    await assert.rejects(collectFixture({ ...bundle, relations: [] }, staging, output, undefined, signal), /disconnected/)
+    const collected = await collectFixture(bundle, staging, output, undefined, signal)
     assert.equal(collected.primary, 'z')
     assert.deepEqual(collected.entries.map(e => e.artifact_id), ['z', 'table'])
     assert.deepEqual(collected.relations, relations)

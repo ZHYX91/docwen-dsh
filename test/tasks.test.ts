@@ -1,17 +1,19 @@
+import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import type { Nodes } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { toString as markdownText } from 'mdast-util-to-string'
 import { gfmFootnoteFromMarkdown } from 'mdast-util-gfm-footnote'
 import { gfmFootnote } from 'micromark-extension-gfm-footnote'
-import { collectBundle, hash } from '../src/documents.js'
+import { hello, plan, metrics, collectFixture } from './machine-fixture.js'
+import { hash } from '../src/documents.js'
 import { SessionBinding } from '../src/client-session.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
 import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
@@ -34,23 +36,30 @@ const slot = (m: string[], many = false) => ({
 const cap = (id: string, sources: string[], many = false) => ({
   capability_id: id,
   operation: many ? 'merge' : 'convert',
-  input_shape: { slots: [slot(sources, many)] },
+  input_shape: { undeclared_roles: 'reject', slots: [slot(sources, many)] },
   availability: 'available',
   output_media_types: [PDF],
-  output_shape: { cardinality: 'one', artifact_kinds: ['document'] },
-  options_schema: { type: 'object', properties: {}, required: [] },
+  output_shape: { cardinality: 'one', artifact_kinds: ['document'], relation_types: [], atomic_bundle: true },
+  options_schema: { type: 'object', properties: {}, additionalProperties: false, required: [] },
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
   convert = cap('convert.ofd.to_pdf', [OFD]),
   jpeg = cap('convert.jpeg.to_pdf', ['image/jpeg']),
   exportWord = {
     ...cap(EXPORT, [MARKDOWN]),
-    input_shape: { slots: [
-      slot([MARKDOWN]),
-      { role: 'linked_resource', kind: 'resource', media_types: ['image/png', 'image/jpeg'], min_items: 0 },
+    input_shape: { undeclared_roles: 'reject', slots: [
+      { ...slot([MARKDOWN]), kind: 'document' },
+      { role: 'linked_resource', kind: 'resource', media_types: ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp'], min_items: 0 },
     ] },
     output_media_types: [DOCX],
-    options_schema: { type: 'object', properties: { markdown_resource_bindings: { type: 'object' } }, required: [] },
+    options_schema: { type: 'object', additionalProperties: false, properties: {
+      markdown_resource_bindings: { type: 'object', additionalProperties: false, properties: {
+        authored_sha256: { type: 'string' }, images: { type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          properties: { authored_token: { type: 'string' }, logical_path: { type: 'string' } },
+        } },
+      } },
+    }, required: [] },
   }
 
 test('discovers only real layout routes and prefers direct mixed merging', () => {
@@ -110,31 +119,29 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
         reply = (result: object) => send({ id: r.id, result })
       switch (r.method) {
         case 'initialize':
-          return reply({
-            server: { name: 'DocWen' },
-            protocol: { name: 'docwen.machine', major: 2, minor: 0 },
-            artifact_bundle_schema: 'docwen.artifact_bundle.v3',
-          })
+          return reply(hello)
         case 'capability/list':
           return reply({ capabilities: [merge, convert, jpeg, exportWord] })
         case 'resource/list':
-          return reply({ resources: [] })
+          return reply({ kind: r.params.kind, resources: [] })
         case 'task/plan':
           task = r.params
           planned.push(task.capability_id)
           plannedInputNames.push(task.inputs.map(input => input.logical_path))
           plannedOptions.push(task.options)
-          return reply({ plan_id: 'p', capability_id: task.capability_id })
+          return reply(plan(task.capability_id, task.options, 'p' + planned.length))
         case 'task/cancel':
-          return reply({})
+          reply({ task_id: r.params.task_id, state: 'cancellation_requested' })
+          return send({ method: 'task/cancelled', params: { task_id: r.params.task_id, sequence: 1, reason: 'cancel', diagnostics: [] } })
         case 'task/execute': {
-          reply({ state: 'accepted', task_id: 't' })
-          const base = { task_id: 't', sequence: 1 }
+          const task_id = 't' + planned.length
+          reply({ state: 'accepted', task_id })
+          const base = { task_id, sequence: 1 }
           if (task.capability_id === convert.capability_id) {
             if (mode === 'fail')
               return send({
                 method: 'task/failed',
-                params: { ...base, error: { message: 'OFD conversion failed' } },
+                params: { ...base, diagnostics: [], error: { category: 'conversion_failed', code: 'ofd_failed', retryable: false, message: 'OFD conversion failed' } },
               })
             if (mode === 'cancel') {
               setImmediate(() => cancel())
@@ -148,19 +155,18 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           return send({
             method: 'task/completed',
             params: {
-              ...base,
+              ...base, metrics,
               diagnostics: [],
               bundle: {
                 schema: 'docwen.artifact_bundle.v3',
                 layout_schema: 'docwen.artifact_layout.v1',
-                task_id: 't',
+                task_id,
                 bundle_id: 'bundle.t',
                 producer: {
                   name: 'DocWen',
                   machine_protocol: 'docwen.machine.v2',
-                  product_version: '0.23.2',
+                  product_version: hello.server.version,
                 },
-                files: [],
                 artifacts: [
                   {
                     artifact_id: 'out',
@@ -185,7 +191,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
     })
     return {
       stdin,
-      stdout,
+      stdout, stderr: Readable.from([]),
       done,
       terminate() {
         stdin.end()
@@ -248,7 +254,7 @@ test('connection classifies executable permissions and separates its deadline fr
 
     service.ports.subprocess.spawn = () => ({
       stdin: new PassThrough(),
-      stdout: new PassThrough(),
+      stdout: Readable.from([]), stderr: Readable.from([]),
       done: Promise.reject(Object.assign(new Error('private process'), { code: 'EACCES' })),
       terminate() {},
       async waitForExit() { return true },
@@ -294,7 +300,7 @@ test('an executable that exits before initialization invalidates a previously re
     if (!exitsAtStartup) return spawn(spec)
     const stdin = new PassThrough(), stdout = new PassThrough()
     stdout.end()
-    return { stdin, stdout, done: Promise.resolve({ exitCode: 1 }), terminate() {}, waitForExit: async () => true }
+    return { stdin, stdout, stderr: Readable.from([]), done: Promise.resolve({ exitCode: 1 }), terminate() {}, waitForExit: async () => true }
   }
   t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
     const url = new URL(address, 'http://test')
@@ -326,6 +332,25 @@ test('an executable that exits before initialization invalidates a previously re
     assert.deepEqual(plannedInputNames, [['note.md']])
   } finally {
     binding.dispose()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('changing workspace after planning prevents execution and publication', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-recheck-'))
+  const { service, planned } = harness(root, 'ok')
+  const bytes = Buffer.from('note')
+  const info = { absolutePath: path.join(root, 'note.md'), version: 'one', bytes: bytes.length }
+  service.ports.workspaceFiles.scopeOf = async sessionId => ({ sessionId, workspaceRoot: planned.length ? root + '-new' : root })
+  service.ports.workspaceFiles.stat = async () => info
+  service.ports.workspaceFiles.readBytes = async () => ({ ...info, offset: 0, eof: true, data: bytes })
+  try {
+    await assert.rejects(service.run('s', { action: 'process', capabilityId: EXPORT,
+      sources: [{ kind: 'workspace', path: 'note.md' }] }, AbortSignal.timeout(3000)), { code: 'session_unavailable' })
+    assert.deepEqual(planned, [EXPORT])
+    assert.equal((await service.store.list('s', AbortSignal.timeout(3000))).results.length, 0)
+  } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
   }
@@ -1285,7 +1310,7 @@ test('unloading removes private task staging if its previously uncertain exit is
 for (const mode of ['ok', 'fail', 'cancel'] as const)
   test('mixed layout task: ' + mode, async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-layout-'))
-    const { service, planned } = harness(root, mode),
+    const { service, planned, launches } = harness(root, mode),
       signal = new AbortController().signal,
       id = randomUUID()
     try {
@@ -1317,6 +1342,7 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         const group = await result
         assert.equal(group.id, id)
         assert.deepEqual(planned, [convert.capability_id, merge.capability_id])
+        assert.equal(launches(), 2, 'one catalog probe and one execution session for both steps')
         assert.deepEqual(
           group.files.map((f) => f.path),
           ['document.pdf'],
@@ -1340,7 +1366,9 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         await service.store.remove('s', bad)
         await service.store.remove('s', id)
       } else {
-        await assert.rejects(result, mode === 'fail' ? /OFD conversion failed/ : /conversation was closed/)
+        if (mode === 'fail') await assert.rejects(result, (error: Error) =>
+          error.cause instanceof MachineError && error.cause.code === 'ofd_failed' && error.cause.terminal === 'failed')
+        else await assert.rejects(result, /conversation was closed/)
         assert.deepEqual(planned, [convert.capability_id])
       }
       assert.deepEqual(await readdir(await service.store.root('s')), [])
@@ -1516,7 +1544,7 @@ for (const [extension, media, kind, role, preferred] of [
         entries.push({ artifact_id: 'audit', role: 'supplementary', ordinal: 2, preferred: false })
       }
       const bundle = { ...peerSplit, artifacts: artifacts.reverse(), entries: entries.reverse() }
-      const collection = await collectBundle(bundle, bundle.task_id, producer, outputs, undefined, signal)
+      const collection = await collectFixture(bundle, producer, outputs, undefined, signal)
       assert.equal(collection.primary, ids[preferred ? 1 : 0])
       const result = { ...collection, id: randomUUID(), label: 'Split PDF', created: new Date().toISOString(), warnings: [] }
       await service.store.publish('s', staging, result, signal)

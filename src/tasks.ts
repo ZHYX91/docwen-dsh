@@ -123,7 +123,7 @@ export class DocumentTasks {
     if (!session) throw new DocWenIssue('session_unavailable')
     return session.events
   }
-  private async child(cwd: string, signal: AbortSignal) {
+  private async launcher(cwd: string, signal: AbortSignal) {
     let bin: string
     try {
       bin = await this.ports.subprocess.resolveExecutable(this.executable, undefined, signal)
@@ -132,25 +132,24 @@ export class DocumentTasks {
       throw executableIssue(error, 'docwen_not_found')
     }
     signal.throwIfAborted()
-    try {
+    return () => {
+      signal.throwIfAborted()
       return this.ports.subprocess.spawn({
         argv: [bin, 'serve', '--stdio'],
         cwd,
         graceMs: 3000,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       })
-    } catch (error) {
-      signal.throwIfAborted()
-      throw executableIssue(error, 'docwen_unavailable')
     }
   }
   async catalog(id: string, caller: AbortSignal) {
     const control = new AbortController()
+    const until = performance.now() + 60_000
     const deadline = AbortSignal.timeout(60_000)
     const signal = AbortSignal.any([caller, control.signal, this.closing.signal, deadline])
     signal.throwIfAborted()
     if (this.probes.size >= 4) throw new Busy('DocWen is checking other installations. Try again shortly.')
-    const probe = this.probeCatalog(id, signal)
+    const probe = this.probeCatalog(id, signal, until)
     this.probes.set(probe, { session: id, control })
     try {
       return await probe
@@ -163,7 +162,7 @@ export class DocumentTasks {
     }
   }
 
-  private async probeCatalog(id: string, signal: AbortSignal) {
+  private async probeCatalog(id: string, signal: AbortSignal, until: number) {
     await this.scope(id, signal)
     if (this.awaitingExit.size) await this.confirmExits()
     signal.throwIfAborted()
@@ -173,7 +172,7 @@ export class DocumentTasks {
     if (this.probes.size + this.awaitingExit.size > 4)
       throw new Busy('DocWen is checking other installations. Try again shortly.')
     try {
-      const value = await discoverMachine(await this.child(await this.store.root(id, true), signal), signal)
+      const value = await discoverMachine(await this.launcher(await this.store.root(id, true), signal), signal, until)
       this.remember(id, value)
       return withLayoutMerge(value)
     } catch (error) {
@@ -321,6 +320,7 @@ export class DocumentTasks {
     if (this.running.size + this.awaitingExit.size >= 4)
       throw new Busy('DocWen is busy. Try again after another task finishes.')
     const control = new AbortController()
+    const until = performance.now() + TASK_DEADLINE_MS
     const deadline = AbortSignal.timeout(TASK_DEADLINE_MS)
     const signal = AbortSignal.any([
       caller,
@@ -345,7 +345,7 @@ export class DocumentTasks {
             throw new DocWenIssue('invalid_request', 'Each uploaded file must match one file selection.')
           }
         }
-        return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, (n) => {
+        return await this.execute(id, taskId, scope, request, uploads ?? new Map(), admitted, signal, until, (n) => {
           const task = this.running.get(id)
           if (task) task.progress = Math.max(task.progress, Math.min(99, n))
         })
@@ -624,6 +624,7 @@ export class DocumentTasks {
     uploads: Map<string, StagedUpload>,
     admitted: readonly AdmittedAttachment[],
     signal: AbortSignal,
+    until: number,
     progress: (n: number) => void,
   ): Promise<Result> {
     const action = intent.action
@@ -639,7 +640,7 @@ export class DocumentTasks {
       const catalog =
         cached && Date.now() - cached.at < 30_000
           ? cached.value
-          : await discoverMachine(await this.child(work, signal), signal)
+          : await discoverMachine(await this.launcher(work, signal), signal, until)
       if (catalog !== cached?.value) this.remember(id, catalog)
       const cap =
         capId === MIXED
@@ -679,103 +680,76 @@ export class DocumentTasks {
         }
         label = raw.length === 1 ? sources[0].name : `${sources[0].name} (+${sources.length - 1})`
       }
-      const plan =
-        capId === MIXED
-          ? layoutPlan(
-              catalog.capabilities,
-              sources.map((s) => s.media),
-            )
-          : undefined
-      const finalCap = cap ?? plan!.merge
-      const steps = (plan?.converters.filter(Boolean).length ?? 0) + 1
-      let step = 0
-      const perform = async (
-        c: Json,
-        files: Source[],
-        opts: Json,
-        expected: string | undefined,
-        publish: boolean,
-      ) => {
-        signal.throwIfAborted()
-        const root = path.join(work, 'step-' + step),
-          inputsDir = path.join(root, 'input'),
-          staging = path.join(root, 'engine')
-        const output = path.join(work, publish ? 'result' : `intermediate-${step}`)
-        await Promise.all([
-          mkdir(inputsDir, { recursive: true }),
-          mkdir(staging, { recursive: true }),
-          mkdir(path.join(output, 'files'), { recursive: true }),
-        ])
-        const slots = assignInputs(c, files)
-        const inputs: Input[] = []
-        for (const [index, src] of files.entries()) {
+      // A multi-step merge is one private operation. Only publish after clean EOF and owner confirmation.
+      const warnings = new Set<string>()
+      const authorize = async (control: AbortSignal) => {
+        const current = await this.scope(id, control)
+        if (current.workspaceRoot !== scope.workspaceRoot) throw new DocWenIssue('session_unavailable')
+      }
+      const terminal = await runMachine(await this.launcher(work, signal), signal, until, authorize, async run => {
+        const plan =
+          capId === MIXED
+            ? layoutPlan(
+                catalog.capabilities,
+                sources.map((s) => s.media),
+              )
+            : undefined
+        const finalCap = cap ?? plan!.merge
+        const steps = (plan?.converters.filter(Boolean).length ?? 0) + 1
+        let step = 0
+        const perform = async (c: Json, files: Source[], opts: Json) => {
           signal.throwIfAborted()
-          const slot = slots[index]
-          inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
-        }
-        const terminal = await runMachine(
-          await this.child(root, signal),
-          text(c.capability_id),
-          inputs,
-          staging,
-          opts,
-          signal,
-          (percent) => progress(Math.floor((step * 100 + percent) / steps)),
-        )
-        const collected = await collectBundle(
-          terminal.bundle,
-          terminal.taskId,
-          staging,
-          path.join(output, 'files'),
-          expected,
-          signal,
-        )
-        step++
-        return {
-          collected,
-          output,
-          warnings: terminal.diagnostics.flatMap((diagnostic) => {
+          const root = path.join(work, 'step-' + step)
+          const inputsDir = path.join(root, 'input'), staging = path.join(root, 'engine')
+          await mkdir(root, { mode: 0o700 })
+          await mkdir(inputsDir, { mode: 0o700 })
+          await mkdir(staging, { mode: 0o700 })
+          const slots = assignInputs(c, files)
+          const inputs: Input[] = []
+          for (const [index, src] of files.entries()) {
+            signal.throwIfAborted()
+            const slot = slots[index]
+            inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
+          }
+          const terminal = await run(
+            text(c.capability_id),
+            inputs,
+            staging,
+            opts,
+            files.map(file => file.bytes),
+            (percent) => progress(Math.floor((step * 100 + percent) / steps)),
+          )
+          for (const diagnostic of terminal.diagnostics) {
             if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
-              return ['proofread_skipped']
-            return diagnostic.severity === 'warning' ? ['saved_with_warnings'] : []
-          }),
+              warnings.add('proofread_skipped')
+            else if (diagnostic.severity === 'warning') warnings.add('saved_with_warnings')
+          }
+          step++
+          return terminal
         }
-      }
-      const warnings: string[] = []
-      if (plan) {
-        for (const [index, converter] of plan.converters.entries()) {
+        for (const [index, converter] of (plan?.converters ?? []).entries()) {
           if (!converter) continue
-          const {
-            collected,
-            output,
-            warnings: stageWarnings,
-          } = await perform(converter, [sources[index]], {}, PDF, false)
-          if (collected.files.length !== 1 || collected.files[0].media !== PDF)
-            throw new Error('A layout conversion returned an unexpected result.')
+          const { bundle, captures } = await perform(converter, [sources[index]], {})
+          const [pdf] = bundle.artifacts
+          const bytes = captures.get(pdf.artifact_id)?.handle
+          if (bundle.artifacts.length !== 1 || pdf.media_type !== PDF || pdf.kind !== 'document' ||
+              !bundle.entries.some(e => e.artifact_id === pdf.artifact_id && e.preferred && e.role === 'primary') ||
+              !Buffer.isBuffer(bytes)) throw new DocWenIssue('operation_failed')
           const otherBytes = sources.reduce((sum, source, i) => i === index ? sum : sum + source.bytes.length, 0)
-          const limit = Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)
-          const bytes = await readResultFile(path.join(output, 'files'), collected.files[0], signal, limit)
+          if (bytes.length > Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)) throw new DocWenIssue('input_too_large')
           sources[index] = { name: `layout-${index + 1}.pdf`, bytes, media: PDF }
-          warnings.push(...stageWarnings)
         }
-      }
-      const {
-        collected,
-        output,
-        warnings: finalWarnings,
-      } = await perform(
-        finalCap,
-        sources,
-        options,
-        capId === EXPORT ? DOCX : capId === IMPORT ? MARKDOWN : undefined,
-        true,
-      )
+        return perform(finalCap, sources, options)
+      })
+      signal.throwIfAborted()
+      const output = path.join(work, 'result')
+      await mkdir(output, { mode: 0o700 })
+      const destination = path.join(output, 'files')
+      await mkdir(destination, { mode: 0o700 })
+      const expected = capId === EXPORT ? DOCX : capId === IMPORT ? MARKDOWN : undefined
+      const collected = await collectBundle(terminal, destination, expected, signal)
       const result: Result = {
-        ...collected,
-        id: taskId,
-        label,
-        created: new Date().toISOString(),
-        warnings: [...new Set([...warnings, ...finalWarnings])],
+        ...collected, id: taskId, label, created: new Date().toISOString(), warnings: [...warnings],
       }
       await this.store.publish(id, output, result, signal)
       return result
