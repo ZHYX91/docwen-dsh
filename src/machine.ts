@@ -130,7 +130,7 @@ async function useMachine<T>(
       stderrBytes: 64 * 1024,
       limits: { artifacts: 1024, entries: 1024, relations: 4096, artifactBytes: MAX_RESULT, totalBytes: MAX_RESULT },
       acceptsVersion: value => /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]{1,24})?$/u.test(value),
-      start: async control => {
+      start: control => {
         control.throwIfAborted()
         try {
           child = launch()
