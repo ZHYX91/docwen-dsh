@@ -93,7 +93,7 @@ function summary(result: Result) {
     return message ? [{ code, message }] : []
   })
   const downloadNotice = markdownDownloadNotice(result)
-  return { id: result.id, label: result.label, primary: result.primary,
+  return { id: result.id, label: result.label, created: result.created || null, primary: result.primary,
     files: result.files.map(file => ({ id: file.id, name: file.path, media: file.media, bytes: file.bytes })),
     warnings, ...(downloadNotice ? { downloadNotice } : {}) }
 }

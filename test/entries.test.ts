@@ -234,3 +234,33 @@ test('registered commands and tools accept 64 ordered inputs and reject 65 befor
   assert.equal(overflow.kind, 'error')
   assert.equal(calls.length, 4)
 })
+
+test('command and tool preserve IDs, missing dates and the exact next-page cursor for saved results', async () => {
+  const { api, command, tool } = mount()
+  const agent = { session: session('history') }
+  const created = '2026-12-12T00:00:00.003Z'
+  const latest = { ...result, id: '00000000-0000-4000-8000-000000000002', created }
+  const cursor = Date.parse(created) + ':' + latest.id
+  const inputs: (string | undefined)[] = []
+  api.list = async (sessionId, _, before) => {
+    assert.equal(sessionId, 'history')
+    inputs.push(before)
+    return before ? { results: [result] } : { results: [latest], next: cursor }
+  }
+  const invoke = async (rawInput: string) => {
+    const reply = await command.handler({ agent, rawInput, signal, attachments: [] })
+    assert.equal(reply.kind, 'success')
+    return JSON.parse(reply.text)
+  }
+  const head = await invoke(' results')
+  assert.equal(head.results[0].id, latest.id)
+  assert.equal(head.results[0].created, created)
+  assert.equal(head.next, cursor)
+  const tail = await invoke(' results ' + head.next)
+  assert.equal(tail.results[0].id, result.id)
+  assert.equal(tail.results[0].created, null)
+  const toolTail = await tool.execute({ action: 'results', before: cursor }, { agent, callId: 'list', signal })
+  assert.deepEqual(toolTail.results, tail.results)
+  assert.equal(toolTail.next, undefined)
+  assert.deepEqual(inputs, [undefined, cursor, cursor])
+})

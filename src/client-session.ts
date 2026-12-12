@@ -375,7 +375,13 @@ export class SessionBinding {
       this.revision++
       const resultViews = { ...this.state.resultViews }
       delete resultViews[resultId]
-      this.set({ results: this.state.results.filter(r => r.id !== resultId), resultViews })
+      const draft = this.state.workbench
+      const items = draft.items.filter(item => item.source.kind !== 'result' || item.source.resultId !== resultId)
+      const preview = items.some(item => item.key === draft.preview) ? draft.preview : ''
+      this.set({
+        results: this.state.results.filter(r => r.id !== resultId), resultViews,
+        workbench: items.length === draft.items.length ? draft : { ...draft, items, preview },
+      })
       this.setError('request')
     } catch (error) { this.setError('request', requestIssue(error)) }
   }

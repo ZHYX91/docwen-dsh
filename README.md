@@ -56,6 +56,12 @@ The plugin opens results saved by 0.1.0 and 0.1.1 without rewriting their manife
 
 After restarting the browser, select local files again. Closing a live session or unloading the plugin cancels its active work. When DocWen is still stopping, wait for the previous task to finish stopping before starting another. Saved files remain available through the panel until you remove them.
 
+## Find or remove an older result
+
+In **Saved results**, choose **Load older results** to see the next page. Use the time and the ID suffix to distinguish files with the same name. **Open result** shows the full ID. For a listing in the conversation, run `/docwen results`. If the response includes `next`, pass that value to `/docwen results CURSOR`. A null `created` means the saved result has no recorded time.
+
+Choose **Delete…** and then **Delete result** to remove the entire result, including its companion files. Download a copy first if you need to keep it. Once Harness confirms deletion, the panel removes those files from your current selection. Other selected files and draft settings stay in place.
+
 ## Commands and model tools
 
 The Harness command `/docwen` runs directly. Try `/docwen help`, `/docwen capabilities`, `/docwen results` or `/docwen export MESSAGE_ID`. To check a Word document from a command, attach the file to `/docwen process validate.docx`. The `docwen` model tool can list operations, run a selected task and refer to previous results. Files delivered during a model turn are also available under **Saved results**.

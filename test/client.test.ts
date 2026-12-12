@@ -764,10 +764,14 @@ test('a remounted panel can submit its original ordered files and options only i
   assert.deepEqual(binding.snapshot().workbench.items, [], 'disposed bindings cannot reacquire draft files')
 })
 
-test('deleting one result clears only its view state and only after server success', async t => {
+test('deletion clears only the confirmed result’s view, preview and selected files', async t => {
   const binding = new SessionBinding('owner')
   binding.updateResultView('one', { expanded: true, sectionIndex: 3 })
   binding.updateResultView('two', { expanded: true, sectionIndex: 1 })
+  const first = { ...item('one.md'), source: { kind: 'result' as const, resultId: 'one', artifactId: 'md' } }
+  const second = { ...item('two.md'), source: { kind: 'result' as const, resultId: 'two', artifactId: 'md' } }
+  const other = item('workspace.md')
+  binding.updateWorkbench({ items: [first, second, other], preview: first.key, path: 'draft.md' })
   let allowed = false
   t.mock.method(globalThis, 'fetch', async (_address: string, init: RequestInit) => {
     assert.deepEqual(JSON.parse(String(init.body)), { resultId: 'one' })
@@ -775,9 +779,14 @@ test('deleting one result clears only its view state and only after server succe
   })
   await binding.remove('one')
   assert.equal(binding.snapshot().resultViews.one.sectionIndex, 3)
+  assert.deepEqual(binding.snapshot().workbench.items, [first, second, other])
+  assert.equal(binding.snapshot().workbench.preview, first.key)
   allowed = true
   await binding.remove('one')
   assert.equal(binding.snapshot().resultViews.one, undefined)
+  assert.deepEqual(binding.snapshot().workbench.items, [second, other])
+  assert.equal(binding.snapshot().workbench.preview, '')
+  assert.equal(binding.snapshot().workbench.path, 'draft.md')
   assert.equal(binding.snapshot().resultViews.two.sectionIndex, 1)
 })
 
