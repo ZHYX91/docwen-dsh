@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible DocWen plugin problem in DeepSeek Harness
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use the [private reporting form](https://github.com/ZHYX91/docwen-dsh/security/advisories/new) for sensitive concerns or vulnerabilities. Remove document contents, conversations, paths, configuration, credentials and personal data.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Plugin, DeepSeek Harness, DocWen, Node.js and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it with sample data?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+    validations:
+      required: true

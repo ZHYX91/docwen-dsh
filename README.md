@@ -78,3 +78,7 @@ npm pack
 Install the resulting `zhyx91-docwen-dsh-0.2.0.tgz` as above. To install a reviewed source commit, run `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` and allow the specific install-time build key that Harness reports in the profile’s `pnpm-workspace.yaml`.
 
 For installed-host tests, set `DSH_BIN` to `@deepseek-ai/dsh/lib/bin.js` in the test host installation and `DOCWEN_DSH_EXECUTABLE` to the absolute DocWen CLI path. Run `node scripts/host-smoke.mjs`. For browser coverage, supply Playwright with its matching Chromium and run `node scripts/browser-smoke.mjs`. [CI](.github/workflows/ci.yml) records the host and browser setup and uses the verified DocWen release archive. Both tests use a disposable profile and work with the provided conversation fixture.
+
+## Support and feedback
+
+Use [GitHub Issues](https://github.com/ZHYX91/docwen-dsh/issues/new/choose) for questions, bug reports and suggestions. For sensitive matters or suspected vulnerabilities, use only [GitHub private vulnerability reporting](https://github.com/ZHYX91/docwen-dsh/security/advisories/new). Only the repository owner and invited collaborators may submit pull requests.

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a sensitive issue privately
+    url: https://github.com/ZHYX91/docwen-dsh/security/advisories/new
+    about: Use this private form for all sensitive matters and suspected vulnerabilities.
+  - name: DocWen Core issues
+    url: https://github.com/ZHYX91/docwen/issues
+    about: Report ordinary problems that also occur outside DeepSeek Harness.

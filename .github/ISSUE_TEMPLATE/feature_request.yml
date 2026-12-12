@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement to DocWen in DeepSeek Harness
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use the [private reporting form](https://github.com/ZHYX91/docwen-dsh/security/advisories/new) for sensitive concerns or vulnerabilities. Remove document contents, conversations, paths, configuration, credentials and personal data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is difficult in your current workflow?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could the plugin help?
+    validations:
+      required: true

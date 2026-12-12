@@ -78,3 +78,7 @@ npm pack
 按安装步骤安装生成的 `zhyx91-docwen-dsh-0.2.0.tgz`。也可以用 `dsh plugin --profile web add git+https://github.com/ZHYX91/docwen-dsh.git#COMMIT_SHA` 安装已经审查的固定提交，并在对应 profile 的 `pnpm-workspace.yaml` 中允许 Harness 提示的那一项构建许可。
 
 实装测试需将 `DSH_BIN` 设为测试环境中 `@deepseek-ai/dsh/lib/bin.js` 的路径，将 `DOCWEN_DSH_EXECUTABLE` 设为 DocWen CLI 的完整路径，再运行 `node scripts/host-smoke.mjs`。浏览器测试需要 Playwright 和匹配的 Chromium，再运行 `node scripts/browser-smoke.mjs`。[CI 工作流](.github/workflows/ci.yml)记录宿主、浏览器的版本和 DocWen 发行包校验方式。两项测试都使用临时配置和准备好的会话样本。
+
+## 反馈与支持
+
+使用 [GitHub Issues](https://github.com/ZHYX91/docwen-dsh/issues/new/choose) 提问、报告问题或提出建议。敏感事项和疑似漏洞仅通过 [GitHub 私密漏洞报告](https://github.com/ZHYX91/docwen-dsh/security/advisories/new) 提交。仅仓库所有者和受邀协作者可提交 PR。
