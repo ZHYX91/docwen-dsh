@@ -1,21 +1,21 @@
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { fileWithin, hash, readResult, readResultFile, type Result, type ResultPage } from './documents.js'
+import { fileWithin, hash, readResult, readResultFile, resultTimeKey, type Result, type ResultPage } from './documents.js'
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 export const sessionKey = /^[\w.:-]{1,180}$/u
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const PAGE_SIZE = 24
-const STAT_BATCH_SIZE = 16
+const INDEX_BATCH_SIZE = 4
 type ResultKey = { time: number; id: string }
-const newestFirst = (left: ResultKey, right: ResultKey) => right.time - left.time || right.id.localeCompare(left.id)
+const newestFirst = (left: ResultKey, right: ResultKey) => right.time - left.time || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)
 
 function pageKey(cursor: string): ResultKey {
   if (cursor.length > 64) throw new Error('Invalid result page cursor.')
   const [timestamp, id, extra] = cursor.split(':')
   const time = Number(timestamp)
-  if (extra !== undefined || !/^\d+$/u.test(timestamp) || !Number.isSafeInteger(time) || !uuid.test(id ?? ''))
+  if (extra !== undefined || !/^-?\d+$/u.test(timestamp) || !Number.isSafeInteger(time) || !uuid.test(id ?? ''))
     throw new Error('Invalid result page cursor.')
   return { time, id }
 }
@@ -23,7 +23,7 @@ function pageKey(cursor: string): ResultKey {
 // Keep only recent conversation indexes; manifests and artifact bytes are always read from disk.
 const MAX_RECENT_INDEXES = 4
 const MAX_INDEX_KEYS = 65_536
-type ResultIndex = { generation: string; ids: Set<string>; keys: ResultKey[] }
+type ResultIndex = { generation: string; byId: Map<string, ResultKey>; keys: ResultKey[] }
 
 async function directoryGeneration(root: string): Promise<string> {
   const { dev, ino, ctimeNs, mtimeNs } = await lstat(root, { bigint: true })
@@ -55,9 +55,13 @@ export class ResultStore {
 
   constructor(readonly home: string) {}
 
-  private changed(root: string, session: string) {
+  private changed(root: string, session: string, id: string) {
     this.revision++
-    this.indexes.delete(root)
+    const cached = this.indexes.get(root)
+    if (cached) {
+      cached.generation = ''
+      cached.byId.delete(id)
+    }
     this.sessionRevisions.delete(session)
     this.sessionRevisions.set(session, randomUUID())
     const oldest = this.sessionRevisions.keys().next().value
@@ -95,7 +99,7 @@ export class ResultStore {
     await writeFile(path.join(from, 'result.json'), JSON.stringify(result), { flag: 'wx', mode: 0o600 })
     signal.throwIfAborted()
     await rename(from, path.join(root, result.id))
-    this.changed(root, session)
+    this.changed(root, session, result.id)
   }
   async get(session: string, id: string) {
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')
@@ -111,20 +115,35 @@ export class ResultStore {
     // A first-page refresh also checks membership, even on low-resolution filesystems.
     if (cached?.generation === generation && !firstPage) return cached.keys
     const ids = (await readdir(root)).filter(name => uuid.test(name))
-    if (cached?.generation === generation && ids.length === cached.ids.size &&
-        ids.every(id => cached.ids.has(id))) return cached.keys
+    if (cached?.generation === generation && ids.length === cached.byId.size &&
+        ids.every(id => cached.byId.has(id))) return cached.keys
 
-    // Existing results store publication order in the UUID directory's write time.
+    // Rebuild from immutable manifests. Keep only keys, never cached artifact access or file data.
     const keys: ResultKey[] = []
-    for (let offset = 0; offset < ids.length; offset += STAT_BATCH_SIZE) {
+    const pending: string[] = []
+    for (const id of ids) {
+      const previous = cached?.byId.get(id)
+      if (previous && previous.time !== Number.MIN_SAFE_INTEGER) keys.push(previous)
+      else pending.push(id)
+    }
+    for (let offset = 0; offset < pending.length; offset += INDEX_BATCH_SIZE) {
       signal.throwIfAborted()
-      const batch = ids.slice(offset, offset + STAT_BATCH_SIZE)
+      const batch = pending.slice(offset, offset + INDEX_BATCH_SIZE)
       const found = await Promise.all(batch.map(async id => {
+        const folder = path.join(root, id)
         try {
-          const stat = await lstat(path.join(root, id))
-          if (stat.isDirectory()) return { time: Math.trunc(stat.mtimeMs), id }
+          if (!(await lstat(folder)).isDirectory() || await realpath(folder) !== folder) return
         } catch (error) {
-          if (!absent(error)) throw error
+          if (absent(error)) return
+          throw error
+        }
+        try {
+          const file = await fileWithin(folder, path.join(folder, 'result.json'))
+          return { time: await resultTimeKey(file, id, signal), id }
+        } catch {
+          signal.throwIfAborted()
+          // Keep damaged groups discoverable alongside undated ones.
+          return { time: Number.MIN_SAFE_INTEGER, id }
         }
       }))
       for (const key of found) if (key) keys.push(key)
@@ -134,7 +153,7 @@ export class ResultStore {
     if (keys.length === ids.length && keys.length > PAGE_SIZE && ids.length <= MAX_INDEX_KEYS &&
         await directoryGeneration(root) === generation && this.revision === revision) {
       this.indexes.delete(root)
-      this.indexes.set(root, { generation, keys, ids: new Set(ids) })
+      this.indexes.set(root, { generation, keys, byId: new Map(keys.map(key => [key.id, key])) })
       if (this.indexes.size > MAX_RECENT_INDEXES) this.indexes.delete(this.indexes.keys().next().value!)
     }
     return keys
@@ -187,7 +206,7 @@ export class ResultStore {
     const source = path.join(root, id)
     const trash = path.join(root, '.deleted-' + randomUUID())
     await rename(source, trash)
-    this.changed(root, session)
+    this.changed(root, session, id)
     await rm(trash, { recursive: true, force: true })
   }
 }

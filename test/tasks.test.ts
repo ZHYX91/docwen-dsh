@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -1167,13 +1167,12 @@ test('paginates result metadata without duplicating entries after a newer public
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-pages-'))
   const store = new ResultStore(root)
   const signal = new AbortController().signal
-  const timestamp = Date.now()
+  // Unreadable manifests share the undated bucket and page by ID.
   const add = async (i: number) => {
-    const id = randomUUID()
+    const id = '00000000-0000-4000-8000-' + String(i).padStart(12, '0')
     const folder = path.join(await store.root('s', true), id)
     await mkdir(path.join(folder, 'files'), { recursive: true })
     await writeFile(path.join(folder, 'result.json'), '{')
-    await utimes(folder, new Date(timestamp + i * 1000), new Date(timestamp + i * 1000))
     return id
   }
   try {

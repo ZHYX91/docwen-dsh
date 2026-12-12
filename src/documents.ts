@@ -938,16 +938,31 @@ export async function readResultFile(
   return bytes
 }
 
-export async function readResult(file: string): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
+async function resultMetadata(file: string, signal: AbortSignal) {
   if (!(await lstat(file)).isFile()) throw new Error('Invalid DocWen result index.')
-  const data = await readLimited(file, MAX_METADATA, AbortSignal.timeout(15_000))
+  const data = await readLimited(file, MAX_METADATA, signal)
   const row = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
   const id = text(row.id)
+  // Both public previews used toISOString(). Never infer a date from the host locale or file times.
+  const created = row.created === undefined || row.created === '' ? '' : text(row.created)
+  const time = created ? Date.parse(created) : Number.MIN_SAFE_INTEGER
+  if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu.test(id) ||
+      (created && (!Number.isFinite(time) || new Date(time).toISOString() !== created)))
+    throw new Error('Invalid DocWen result index.')
+  return { row, id, created, time }
+}
+
+export async function resultTimeKey(file: string, expected: string, signal: AbortSignal): Promise<number> {
+  const { id, time } = await resultMetadata(file, signal)
+  if (id !== expected) throw new Error('The saved result has an unexpected identity.')
+  return time
+}
+
+export async function readResult(file: string): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
+  const { row, id, created } = await resultMetadata(file, AbortSignal.timeout(15_000))
   const label = text(row.label)
-  const created = text(row.created)
   const warnings = row.warnings
-  if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu.test(id) || !Number.isFinite(Date.parse(created)) ||
-      !Array.isArray(warnings) || !warnings.every(w => typeof w === 'string')) throw new Error('Invalid DocWen result index.')
+  if (!Array.isArray(warnings) || !warnings.every(w => typeof w === 'string')) throw new Error('Invalid DocWen result index.')
   const files = objects(row.files).map(f => describeFile(f.id, f.path, f.media, f.sha256, f.bytes, f.kind, f.suggestedName))
   verifyFiles(files)
   const primary = identifier(row.primary)

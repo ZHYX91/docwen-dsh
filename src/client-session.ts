@@ -73,14 +73,14 @@ function finish(job: Job, status: 'done' | 'cancelled', resultId?: string): Job 
   return { ...job, intent, status, resultId }
 }
 
-// The list endpoint orders cursors by publication time, then by result ID.
+// The list endpoint orders cursors by creation time, then by result ID.
 function cursorReached(next: string, end: string) {
   if (next === end) return true
   const [nextTime, nextId] = next.split(':')
   const [endTime, endId] = end.split(':')
   if (!nextTime || !endTime || !nextId || !endId) return false
   return Number(nextTime) < Number(endTime) ||
-    (nextTime === endTime && nextId.localeCompare(endId) <= 0)
+    (nextTime === endTime && nextId <= endId)
 }
 
 export class SessionBinding {
