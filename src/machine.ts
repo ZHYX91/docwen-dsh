@@ -119,6 +119,7 @@ async function withMachine<T>(
   let task: string | undefined
   let failed = true
   let initialized = false
+  let outputFinished: Promise<void> | undefined
   // Interrupt a pending frame read even if a broken child never closes its pipes.
   let interrupt!: (error: unknown) => void
   const interrupted = new Promise<never>((_resolve, reject) => { interrupt = reject })
@@ -186,6 +187,12 @@ async function withMachine<T>(
     const result = await work({ call, next, accepted: id => { task = id },
       version: typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]{1,24})?$/u.test(version) ? version : undefined })
     signal.throwIfAborted()
+    // A terminal response is not a transport boundary. Keep consuming through EOF
+    // so a duplicate response or a truncated trailing frame cannot publish a result.
+    outputFinished = frames.next().then(frame => {
+      if (!frame.done) throw new Error('DocWen sent an unexpected message after completion.')
+    })
+    void outputFinished.catch(() => {})
     failed = false
     return result
   } catch (error) {
@@ -208,6 +215,10 @@ async function withMachine<T>(
       if (!failed && (exit ?? await Promise.race([done, delay(500, null, { ref: false })]))?.exitCode !== 0) {
         throw new Error('DocWen did not exit cleanly.')
       }
+      if (!failed) await Promise.race([
+        outputFinished, interrupted,
+        delay(500, undefined, { ref: false }).then(() => { throw new Error('DocWen did not close its Machine stream.') }),
+      ])
       signal.throwIfAborted()
     } finally {
       input?.off('error', onPipeError)
