@@ -260,9 +260,10 @@ function ResultRow({ binding, result, inputActions, t }: {
     {primary ? <>{markdownWithCompanions
       ? <><span style={{ overflowWrap: 'anywhere' }}>{primary.path}</span> · {archive}</>
       : <Download binding={binding} result={result} file={primary}/>}
-      {timestamp && <> · <time dateTime={result.created}>{timestamp}</time></>}{' '}
+      {' · '}{timestamp ? <time dateTime={result.created}>{timestamp}</time> : t('Time not recorded', '未记录时间')}{' '}
       <button type="button" aria-expanded={expanded} onClick={() => binding.updateResultView(result.id, { expanded: !expanded })}>{t('Open result','打开结果')}</button></>
-      : <span>{t('This saved result is incomplete. You can remove it.', '此结果不完整，无法打开，可以删除。')}</span>}{' '}
+      : <span>{t('Cannot open this saved result. Check the backup before deleting it.', '无法打开此结果。请先核对备份，再决定是否删除。')}</span>}{' '}
+    <small title={result.id}>#{result.id.slice(-8)}</small>{' '}
     <button type="button" onClick={() => setConfirm(!confirm)}>{t('Delete…','删除…')}</button>
     {confirm && <p>{t('Delete this saved result and its files?', '删除这份结果及其全部文件？')}{' '}
       <button type="button" onClick={() => { setConfirm(false); void binding.remove(result.id) }}>{t('Delete result', '确认删除')}</button>{' '}

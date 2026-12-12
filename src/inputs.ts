@@ -7,9 +7,6 @@ import { imageDescription, isPortablePath, markdownImages, portablePath } from '
 import { isInputFilename } from './task-request.js'
 
 export type Json = Record<string, unknown>
-export const MIXED = 'docwen-dsh.merge-layouts'
-export const PDF = 'application/pdf'
-const layouts = ['application/vnd.ofd', 'application/vnd.ms-xpsdocument']
 export function mediaFor(name: string): string {
   const media = fileMedia(name)
   if (!media) throw new Error('This file type is not supported by the document workbench.')
@@ -71,88 +68,6 @@ export function assignInputs(
     names.add(name.toLowerCase())
     return { name, role, kind: slot.kind as Input['kind'] }
   })
-}
-
-/** Offer the plugin's multi-step action only for layouts that can actually reach PDF. */
-export function withLayoutMerge<T extends { capabilities: Json[] }>(catalog: T): T {
-  const supported: string[] = []
-  let merge: Json | undefined
-  for (const media of layouts) {
-    try {
-      const plan = layoutPlan(catalog.capabilities, [PDF, media])
-      if (plan.converters.some(Boolean)) {
-        supported.push(media)
-        merge = plan.merge
-      }
-    } catch {
-      /* A missing route leaves the corresponding layout unavailable. */
-    }
-  }
-  if (!merge) return catalog
-  return {
-    ...catalog,
-    capabilities: [
-      ...catalog.capabilities,
-      {
-        ...merge,
-        capability_id: MIXED,
-        input_shape: {
-          slots: [{ role: 'source', kind: 'resource', media_types: [PDF, ...supported], min_items: 2 }],
-          undeclared_roles: 'reject',
-        },
-      },
-    ],
-  }
-}
-
-// Resolve only declared one-input, one-PDF conversions. The merge receives the original positional order.
-export function layoutPlan(
-  capabilities: Json[],
-  media: string[],
-): { merge: Json; converters: (Json | undefined)[] } {
-  if (media.length < 2 || media.some((m) => m !== PDF && !layouts.includes(m)))
-    throw new Error('Select at least two PDF, OFD or XPS files in merge order.')
-  const runnable = capabilities.filter(available)
-  const singlePDF = (c: Json) =>
-    Array.isArray(c.output_media_types) &&
-    c.output_media_types.length === 1 &&
-    c.output_media_types[0] === PDF &&
-    object(c.output_shape).cardinality === 'one'
-  const sourceOnly = (c: Json, types: string[], single: boolean) => {
-    const slots = inputSlots(c)
-    const slot = slots.find((s) => s.role === 'source')
-    return (
-      slot &&
-      slots.every((s) => s.role === 'source' || s.min_items === 0) &&
-      types.every((t) => Array.isArray(slot.media_types) && slot.media_types.includes(t)) &&
-      (single
-        ? slot.max_items === 1 && slot.min_items === 1
-        : Number(slot.min_items) <= types.length &&
-          (slot.max_items == null || Number(slot.max_items) >= types.length))
-    )
-  }
-  const mergeFor = (types: string[]) =>
-    runnable.find((c) => c.operation === 'merge' && singlePDF(c) && sourceOnly(c, types, false))
-  const direct = mergeFor(media)
-  if (direct) return { merge: direct, converters: media.map(() => undefined) }
-  const merge = mergeFor(media.map(() => PDF))
-  if (!merge) throw new Error('This DocWen installation has no available PDF merge capability.')
-  return {
-    merge,
-    converters: media.map((type) => {
-      if (type === PDF) return undefined
-      const converter = runnable.find(
-        (c) =>
-          (c.operation === 'convert' || c.operation === 'render') &&
-          singlePDF(c) &&
-          sourceOnly(c, [type], true) &&
-          (!Array.isArray(object(c.options_schema).required) ||
-            (object(c.options_schema).required as unknown[]).length === 0),
-      )
-      if (!converter) throw new Error(`This installation has no Machine conversion from ${type} to PDF.`)
-      return converter
-    }),
-  }
 }
 
 /** Canonical inline destinations are interpreted by every supported Core. Preserve visible alt text,

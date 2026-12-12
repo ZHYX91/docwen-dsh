@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { DOCX, IMPORT, runMachine, type Input, type ManagedProcess } from '../src/machine.js'
+import { DOCX, EXPORT, IMPORT, MARKDOWN, runMachine, type Input, type ManagedProcess } from '../src/machine.js'
 import { collectBundle, hash, snapshot } from '../src/documents.js'
 import { outputStage } from '../src/machine-stage.js'
 
@@ -12,11 +12,14 @@ const { result } = JSON.parse(readFileSync('contracts/fixtures/valid/machine.ini
 export const hello = { ...result, server: { name: 'DocWen', version: '0.24.2' } }
 const shape = { cardinality: 'one', artifact_kinds: ['document'], relation_types: [], atomic_bundle: true }
 export const capability = (id: string) => ({
-  capability_id: id, operation: id === 'merge.pdf.documents' ? 'merge' : 'convert', availability: 'available',
+  capability_id: id, operation: id === 'merge.pdf.documents' ? 'merge' : id === 'validate.docx' ? 'validate' : 'convert', availability: 'available',
   input_shape: { undeclared_roles: 'reject', slots: id === 'convert.markdown.to_docx' ? [
     { kind: 'document', role: 'neutral_document', media_types: ['application/vnd.docwen.resolved-document+json'], min_items: 1, max_items: 1 },
     { kind: 'resource', role: 'numbering_export_plan', media_types: ['application/vnd.docwen.numbering-export-plan+json'], min_items: 1, max_items: 1 },
-  ] : id === IMPORT ? [{ kind: 'document', role: 'source', media_types: [DOCX], min_items: 1, max_items: 1 }]
+  ] : id === EXPORT ? [
+    { kind: 'document', role: 'source', media_types: [MARKDOWN], min_items: 1, max_items: 1 },
+    { kind: 'resource', role: 'linked_resource', media_types: ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp'], min_items: 0 },
+  ] : id === IMPORT || id === 'validate.docx' ? [{ kind: 'document', role: 'source', media_types: [DOCX], min_items: 1, max_items: 1 }]
     : [{ kind: 'resource', role: 'source', media_types: ['application/pdf'], min_items: id === 'merge.pdf.documents' ? 2 : 1 }] },
   output_media_types: ['application/pdf'], output_shape: shape,
   options_schema: { type: 'object', properties: {}, additionalProperties: false },
@@ -43,7 +46,7 @@ export async function runFixture(child: ManagedProcess, id: string, inputs: Inpu
   try {
     const root = await mkdtemp(path.join(temporary, 'engine-'))
     if (!inputs.length) {
-      if (id === IMPORT) inputs = [await snapshot(temporary, Buffer.from('x'), 'x.docx', DOCX, 'source', 'document')]
+      if (id === IMPORT || id === 'validate.docx') inputs = [await snapshot(temporary, Buffer.from('x'), 'x.docx', DOCX, 'source', 'document')]
       else inputs = await Promise.all(['x.pdf', 'y.pdf'].map(name =>
         snapshot(temporary, Buffer.from(name), name, 'application/pdf', 'source', 'resource')))
     }

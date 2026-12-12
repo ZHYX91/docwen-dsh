@@ -35,12 +35,8 @@ import {
 import {
   assignInputs,
   available,
-  layoutPlan,
   mediaFor,
-  MIXED,
-  PDF,
   bindImagePaths,
-  withLayoutMerge,
   type Json,
   type Source,
 } from './inputs.js'
@@ -174,7 +170,7 @@ export class DocumentTasks {
     try {
       const value = await discoverMachine(await this.launcher(await this.store.root(id, true), signal), signal, until)
       this.remember(id, value)
-      return withLayoutMerge(value)
+      return value
     } catch (error) {
       // A catalog probe has no private task staging to remove.
       if (error instanceof UnconfirmedExit) {
@@ -642,11 +638,8 @@ export class DocumentTasks {
           ? cached.value
           : await discoverMachine(await this.launcher(work, signal), signal, until)
       if (catalog !== cached?.value) this.remember(id, catalog)
-      const cap =
-        capId === MIXED
-          ? undefined
-          : catalog.capabilities.find((c) => c.capability_id === capId && available(c))
-      if (!cap && capId !== MIXED) throw new DocWenIssue('unsupported_operation')
+      const cap = catalog.capabilities.find(c => c.capability_id === capId && available(c))
+      if (!cap) throw new DocWenIssue('unsupported_operation')
       let sources: Source[], label: string
       if (Object.hasOwn(options, 'markdown_resource_bindings'))
         throw new DocWenIssue('invalid_request', 'Choose the images linked in the Markdown document.')
@@ -680,67 +673,30 @@ export class DocumentTasks {
         }
         label = raw.length === 1 ? sources[0].name : `${sources[0].name} (+${sources.length - 1})`
       }
-      // A multi-step merge is one private operation. Only publish after clean EOF and owner confirmation.
+      // Only publish after clean EOF and owner confirmation.
       const warnings = new Set<string>()
       const authorize = async (control: AbortSignal) => {
         const current = await this.scope(id, control)
         if (current.workspaceRoot !== scope.workspaceRoot) throw new DocWenIssue('session_unavailable')
       }
       const terminal = await runMachine(await this.launcher(work, signal), signal, until, authorize, async run => {
-        const plan =
-          capId === MIXED
-            ? layoutPlan(
-                catalog.capabilities,
-                sources.map((s) => s.media),
-              )
-            : undefined
-        const finalCap = cap ?? plan!.merge
-        const steps = (plan?.converters.filter(Boolean).length ?? 0) + 1
-        let step = 0
-        const perform = async (c: Json, files: Source[], opts: Json) => {
+        const inputsDir = path.join(work, 'input'), staging = path.join(work, 'engine')
+        await mkdir(inputsDir, { mode: 0o700 })
+        await mkdir(staging, { mode: 0o700 })
+        const slots = assignInputs(cap, sources)
+        const inputs: Input[] = []
+        for (const [index, src] of sources.entries()) {
           signal.throwIfAborted()
-          const root = path.join(work, 'step-' + step)
-          const inputsDir = path.join(root, 'input'), staging = path.join(root, 'engine')
-          await mkdir(root, { mode: 0o700 })
-          await mkdir(inputsDir, { mode: 0o700 })
-          await mkdir(staging, { mode: 0o700 })
-          const slots = assignInputs(c, files)
-          const inputs: Input[] = []
-          for (const [index, src] of files.entries()) {
-            signal.throwIfAborted()
-            const slot = slots[index]
-            inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
-          }
-          const terminal = await run(
-            text(c.capability_id),
-            inputs,
-            staging,
-            opts,
-            files.map(file => file.bytes),
-            (percent) => progress(Math.floor((step * 100 + percent) / steps)),
-          )
-          for (const diagnostic of terminal.diagnostics) {
-            if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
-              warnings.add('proofread_skipped')
-            else if (diagnostic.severity === 'warning') warnings.add('saved_with_warnings')
-          }
-          step++
-          return terminal
+          const slot = slots[index]
+          inputs.push(await snapshot(inputsDir, src.bytes, slot.name, src.media, slot.role, slot.kind))
         }
-        for (const [index, converter] of (plan?.converters ?? []).entries()) {
-          if (!converter) continue
-          const { bundle, captures } = await perform(converter, [sources[index]], {})
-          const [pdf] = bundle.artifacts
-          const bytes = captures.get(pdf.artifact_id)?.handle
-          if (bundle.artifacts.length !== 1 || pdf.media_type !== PDF || pdf.kind !== 'document' ||
-              !bundle.entries.some(e => e.artifact_id === pdf.artifact_id && e.preferred && e.role === 'primary') ||
-              !Buffer.isBuffer(bytes)) throw new DocWenIssue('operation_failed')
-          const otherBytes = sources.reduce((sum, source, i) => i === index ? sum : sum + source.bytes.length, 0)
-          if (bytes.length > Math.min(MAX_DOCUMENT, MAX_RESULT - otherBytes)) throw new DocWenIssue('input_too_large')
-          sources[index] = { name: `layout-${index + 1}.pdf`, bytes, media: PDF }
-        }
-        return perform(finalCap, sources, options)
+        return run(capId, inputs, staging, options, sources.map(file => file.bytes), progress)
       })
+      for (const diagnostic of terminal.diagnostics) {
+        if (diagnostic.code === 'POSTPROCESS_PROOFREAD_SKIPPED' || diagnostic.code === 'PROOFREAD-SKIPPED')
+          warnings.add('proofread_skipped')
+        else if (diagnostic.severity === 'warning') warnings.add('saved_with_warnings')
+      }
       signal.throwIfAborted()
       const output = path.join(work, 'result')
       await mkdir(output, { mode: 0o700 })

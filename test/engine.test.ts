@@ -86,7 +86,8 @@ test('discovers all resource catalogs through a negotiated session', async () =>
   const seen: string[] = []
   const catalog = await discoverMachine(() => peer(({ id, method, params }, send) => {
     if (method === 'capability/list') return send({ id, result: { capabilities: [
-      ...['validate.docx', 'convert.markdown.to_docx', 'convert.markdown_source.to_docx'].map(capability),
+      ...['validate.docx', 'convert.markdown.to_docx', 'convert.markdown_source.to_docx', 'convert.ofd.to_pdf'].map(capability),
+      { ...capability('merge.pdf.documents'), operation: 'convert' },
     ] } })
     assert.equal(method, 'resource/list')
     const { kind } = params as { kind: string }

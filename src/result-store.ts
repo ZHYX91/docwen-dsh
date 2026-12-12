@@ -2,20 +2,22 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileWithin, hash, readResult, readResultFile, resultTimeKey, type Result, type ResultPage } from './documents.js'
+import { DocWenIssue } from './issues.js'
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 export const sessionKey = /^[\w.:-]{1,180}$/u
 const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const PAGE_SIZE = 24
 const INDEX_BATCH_SIZE = 4
-type ResultKey = { time: number; id: string }
+type ResultKey = { time: number; id: string; unreadable?: true }
 const newestFirst = (left: ResultKey, right: ResultKey) => right.time - left.time || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)
 
 function pageKey(cursor: string): ResultKey {
   if (cursor.length > 64) throw new Error('Invalid result page cursor.')
   const [timestamp, id, extra] = cursor.split(':')
   const time = Number(timestamp)
-  if (extra !== undefined || !/^-?\d+$/u.test(timestamp) || !Number.isSafeInteger(time) || !uuid.test(id ?? ''))
+  if (extra !== undefined || String(time) !== timestamp || !Number.isSafeInteger(time) || !uuid.test(id ?? '') ||
+      (time !== Number.MIN_SAFE_INTEGER && !Number.isFinite(new Date(time).getTime())))
     throw new Error('Invalid result page cursor.')
   return { time, id }
 }
@@ -23,11 +25,12 @@ function pageKey(cursor: string): ResultKey {
 // Keep only recent conversation indexes; manifests and artifact bytes are always read from disk.
 const MAX_RECENT_INDEXES = 4
 const MAX_INDEX_KEYS = 65_536
-type ResultIndex = { generation: string; byId: Map<string, ResultKey>; keys: ResultKey[] }
+type ResultIndex = { identity: string; generation: string; byId: Map<string, ResultKey>; keys: ResultKey[] }
 
-async function directoryGeneration(root: string): Promise<string> {
-  const { dev, ino, ctimeNs, mtimeNs } = await lstat(root, { bigint: true })
-  return `${dev}:${ino}:${ctimeNs}:${mtimeNs}`
+async function directoryGeneration(root: string) {
+  const { dev, ino, birthtimeNs, ctimeNs, mtimeNs } = await lstat(root, { bigint: true })
+  const identity = [dev, ino, birthtimeNs].join(':')
+  return { identity, generation: [identity, ctimeNs, mtimeNs].join(':') }
 }
 
 function pageStart(keys: ResultKey[], boundary: ResultKey): number {
@@ -75,7 +78,7 @@ export class ResultStore {
   }
   async resultRevision(session: string): Promise<string> {
     try {
-      return hash((await directoryGeneration(await this.root(session))) + '|' + (this.sessionRevisions.get(session) ?? ''))
+      return hash((await directoryGeneration(await this.root(session))).generation + '|' + (this.sessionRevisions.get(session) ?? ''))
     } catch (error) {
       if (absent(error)) return ''
       throw error
@@ -95,23 +98,39 @@ export class ResultStore {
     }
   }
   async publish(session: string, from: string, result: Result, signal: AbortSignal) {
-    const root = await this.root(session)
-    await writeFile(path.join(from, 'result.json'), JSON.stringify(result), { flag: 'wx', mode: 0o600 })
     signal.throwIfAborted()
-    await rename(from, path.join(root, result.id))
-    this.changed(root, session, result.id)
+    const { id, created } = result
+    if (!uuid.test(id) || !created) throw new Error('Invalid document result identity or creation time.')
+    const data = JSON.stringify(result)
+    const root = await this.root(session)
+    const work = path.basename(from) === 'result' ? path.dirname(from) : from
+    if (path.dirname(work) !== root || !/^\.staging-[a-zA-Z0-9]{6}$/u.test(path.basename(work)) ||
+        await realpath(from) !== from) throw new Error('Invalid document staging directory.')
+    await directory(from, 'files', false)
+    const manifest = path.join(from, 'result.json')
+    await writeFile(manifest, data, { flag: 'wx', mode: 0o600, signal })
+    // A successful publication must be readable by the same loader after a restart.
+    const saved = await readResult(manifest, signal)
+    if (saved.id !== id || saved.created !== created) throw new Error('Unexpected document result metadata.')
+    if (await this.exists(session, id)) throw new DocWenIssue('result_already_saved')
+    signal.throwIfAborted()
+    await rename(from, path.join(root, id))
+    this.changed(root, session, id)
   }
-  async get(session: string, id: string) {
+  async get(session: string, id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted()
     if (!uuid.test(id)) throw new Error('Invalid document result identity.')
     const folder = await directory(await this.root(session), id, false)
-    const result = await readResult(await fileWithin(folder, path.join(folder, 'result.json')))
+    const result = await readResult(await fileWithin(folder, path.join(folder, 'result.json')), signal)
     if (result.id !== id) throw new Error('The saved result has an unexpected identity.')
     return { result, files: await directory(folder, 'files', false) }
   }
   private async orderedKeys(root: string, firstPage: boolean, signal: AbortSignal): Promise<ResultKey[]> {
     const revision = this.revision
-    const generation = await directoryGeneration(root)
-    const cached = this.indexes.get(root)
+    const { identity, generation } = await directoryGeneration(root)
+    const previousIndex = this.indexes.get(root)
+    // A restored directory can have the same pathname and UUIDs as the old one.
+    const cached = previousIndex?.identity === identity ? previousIndex : undefined
     // A first-page refresh also checks membership, even on low-resolution filesystems.
     if (cached?.generation === generation && !firstPage) return cached.keys
     const ids = (await readdir(root)).filter(name => uuid.test(name))
@@ -123,7 +142,7 @@ export class ResultStore {
     const pending: string[] = []
     for (const id of ids) {
       const previous = cached?.byId.get(id)
-      if (previous && previous.time !== Number.MIN_SAFE_INTEGER) keys.push(previous)
+      if (previous) keys.push(previous)
       else pending.push(id)
     }
     for (let offset = 0; offset < pending.length; offset += INDEX_BATCH_SIZE) {
@@ -143,7 +162,7 @@ export class ResultStore {
         } catch {
           signal.throwIfAborted()
           // Keep damaged groups discoverable alongside undated ones.
-          return { time: Number.MIN_SAFE_INTEGER, id }
+          return { time: Number.MIN_SAFE_INTEGER, id, unreadable: true as const }
         }
       }))
       for (const key of found) if (key) keys.push(key)
@@ -151,9 +170,11 @@ export class ResultStore {
     signal.throwIfAborted()
     keys.sort(newestFirst)
     if (keys.length === ids.length && keys.length > PAGE_SIZE && ids.length <= MAX_INDEX_KEYS &&
-        await directoryGeneration(root) === generation && this.revision === revision) {
+        (await directoryGeneration(root)).generation === generation && this.revision === revision) {
       this.indexes.delete(root)
-      this.indexes.set(root, { generation, keys, byId: new Map(keys.map(key => [key.id, key])) })
+      // Retry broken manifests on the next refresh. An undated but readable preview is a stable key.
+      const byId = new Map(keys.filter(key => !key.unreadable).map(key => [key.id, key]))
+      this.indexes.set(root, { identity, generation, keys, byId })
       if (this.indexes.size > MAX_RECENT_INDEXES) this.indexes.delete(this.indexes.keys().next().value!)
     }
     return keys
@@ -177,8 +198,9 @@ export class ResultStore {
       signal.throwIfAborted()
       const { id } = candidates[scanned++]
       try {
-        results.push((await this.get(session, id)).result)
+        results.push((await this.get(session, id, signal)).result)
       } catch {
+        signal.throwIfAborted()
         // A missing or corrupt manifest must not hide healthy groups. A concurrent deletion can disappear.
         if (!(await lstat(path.join(root, id)).catch(() => undefined))) continue
         results.push({
@@ -191,11 +213,12 @@ export class ResultStore {
         })
       }
     }
+    signal.throwIfAborted()
     const last = candidates[scanned - 1]
     return { results, next: last && scanned < candidates.length ? `${last.time}:${last.id}` : undefined }
   }
   async read(session: string, id: string, artifact: string, signal: AbortSignal, inputLimit?: number) {
-    const { result, files } = await this.get(session, id)
+    const { result, files } = await this.get(session, id, signal)
     const file = result.files.find((f) => f.id === artifact)
     if (!file) throw new Error('The selected artifact does not belong to this result.')
     return { file, bytes: await readResultFile(files, file, signal, inputLimit) }

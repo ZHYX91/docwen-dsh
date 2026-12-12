@@ -259,7 +259,15 @@ export class SessionBinding {
   }
   private acceptResult(result: Result) {
     this.revision++
-    this.set({ results: [result, ...this.state.results.filter(r => r.id !== result.id)] })
+    // A recovered task can predate the current page, and two tasks can finish in one millisecond.
+    const results = this.state.results.filter(r => r.id !== result.id)
+    const time = result.created ? Date.parse(result.created) : Number.MIN_SAFE_INTEGER
+    const position = results.findIndex(other => {
+      const otherTime = other.created ? Date.parse(other.created) : Number.MIN_SAFE_INTEGER
+      return otherTime < time || (otherTime === time && other.id < result.id)
+    })
+    results.splice(position === -1 ? results.length : position, 0, result)
+    this.set({ results })
   }
   submit = async (jobs: Job[]) => {
     if (hasUnconfirmedJobs(this.state.jobs)) return

@@ -5,7 +5,6 @@ import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_RESULT } from './limits.js'
 
 export const EXPORT = 'convert.markdown_source.to_docx'
 export const IMPORT = 'convert.docx.to_markdown'
-export const LAYOUT_MERGE = 'docwen-dsh.merge-layouts'
 
 export type Options = Record<string, unknown>
 export interface OptionDrafts { [name: string]: string | OptionDrafts }
@@ -109,15 +108,15 @@ export function resultTime(created: string | undefined, t: Text): string | undef
   if (Number.isNaN(date.getTime())) return
   return resultTimeFormats[t('en', 'zh') === 'zh' ? 'zh' : 'en'].format(date)
 }
-function savedFileLabel(path: string, created: string | undefined, t: Text): string {
-  const timestamp = resultTime(created, t)
-  return timestamp ? path + ' · ' + timestamp : path
+function savedFileLabel(path: string, id: string, created: string | undefined, t: Text): string {
+  const timestamp = resultTime(created, t) ?? t('Time not recorded', '未记录时间')
+  return [path, '#' + id.slice(-8), timestamp].join(' · ')
 }
 export function savedFileOption(result: Result, file: ResultFile, t: Text) {
-  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.created, t) }
+  return { value: JSON.stringify([result.id, file.id]), label: savedFileLabel(file.path, result.id, result.created, t) }
 }
 export function itemLabel(item: Item, t: Text): string {
-  return savedFileLabel(item.label, item.resultCreated, t)
+  return item.source.kind === 'result' ? savedFileLabel(item.label, item.source.resultId, item.resultCreated, t) : item.label
 }
 export function resultItem(result: Result, file: ResultFile): Item {
   return { key: identifier(), label: file.path, media: file.media, bytes: file.bytes, resultCreated: result.created,
@@ -137,7 +136,6 @@ export function available(cap: Capability): boolean {
   return cap.availability === 'available' || cap.availability === 'limited'
 }
 export function compatible(cap: Capability, items: Item[]): boolean {
-  if (cap.capability_id === LAYOUT_MERGE && !items.some(i => i.media !== 'application/pdf')) return false
   if (!available(cap) || !sourceSlot(cap)) return false
   const slots = cap.input_shape.slots
   const chosen = matchInputSlots(slots, items)
@@ -207,7 +205,6 @@ export function capName(cap: Capability, t: Text): string {
     'merge.images.to_tiff': ['Merge images into TIFF','将多张图片合成 TIFF'],
     'split.pdf.every_page': ['Split PDF by page','逐页拆分 PDF'], 'split.pdf.partition': ['Split selected PDF pages','按页码拆分 PDF'],
     'convert.markdown_tables.to_csv': ['Extract Markdown tables as CSV','将 Markdown 表格提取为 CSV'],
-    [LAYOUT_MERGE]: ['Merge PDF, OFD or XPS into PDF','将 PDF、OFD 或 XPS 合并为 PDF'],
   }
   const label = names[id]
   if (label) return t(...label)

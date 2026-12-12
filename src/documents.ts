@@ -1,5 +1,5 @@
 import { isPortablePath } from './machine-stage.js'
-import type { StagedBundle } from '@zhyx91/docwen-machine-client'
+import { parseJsonObject, type StagedBundle } from '@zhyx91/docwen-machine-client'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises'
@@ -926,10 +926,16 @@ export async function readResultFile(
   return bytes
 }
 
+// Both published previews used this unversioned envelope. Reopen it read-only:
+// do not rewrite unknown or ambiguous manifests during discovery or recovery.
+const resultFields = new Set(['id', 'label', 'created', 'primary', 'files', 'warnings', 'entries', 'relations'])
+
 async function resultMetadata(file: string, signal: AbortSignal) {
+  signal.throwIfAborted()
   if (!(await lstat(file)).isFile()) throw new Error('Invalid DocWen result index.')
   const data = await readLimited(file, MAX_METADATA, signal)
-  const row = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
+  const row = parseJsonObject(data)
+  if (Object.keys(row).some(key => !resultFields.has(key))) throw new Error('Unsupported DocWen result manifest.')
   const id = text(row.id)
   // Both public previews used toISOString(). Never infer a date from the host locale or file times.
   const created = row.created === undefined || row.created === '' ? '' : text(row.created)
@@ -946,8 +952,9 @@ export async function resultTimeKey(file: string, expected: string, signal: Abor
   return time
 }
 
-export async function readResult(file: string): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
-  const { row, id, created } = await resultMetadata(file, AbortSignal.timeout(15_000))
+export async function readResult(file: string, signal?: AbortSignal): Promise<Result & { entries: ResultEntry[]; relations: ResultRelation[] }> {
+  const timeout = AbortSignal.timeout(15_000)
+  const { row, id, created } = await resultMetadata(file, signal ? AbortSignal.any([signal, timeout]) : timeout)
   const label = text(row.label)
   const warnings = row.warnings
   if (!Array.isArray(warnings) || !warnings.every(w => typeof w === 'string')) throw new Error('Invalid DocWen result index.')

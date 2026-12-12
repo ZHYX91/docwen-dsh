@@ -1,4 +1,4 @@
-import { MachineError, withMachine, type InputHandle, type JsonObject, type Owner, type Session, type StagedBundle } from '@zhyx91/docwen-machine-client'
+import { MachineError, supportsCapability, withMachine, type InputHandle, type JsonObject, type Owner, type Session, type StagedBundle } from '@zhyx91/docwen-machine-client'
 import { MAX_RESULT } from './limits.js'
 import { outputStage, recheck, sourceLength } from './machine-stage.js'
 import { DocWenIssue, permissionDenied } from './issues.js'
@@ -171,7 +171,8 @@ async function useMachine<T>(
 type Track = <T>(callback: () => Promise<T>) => Promise<T>
 async function capabilities(session: Session) {
   const result = await session.query('capability/list', {})
-  return result.capabilities.filter(c => c.capability_id !== 'convert.markdown.to_docx')
+  return result.capabilities.filter(c => c.capability_id !== 'convert.markdown.to_docx' &&
+    supportsCapability(c) && !c.dependencies?.some(dep => dep.required && !dep.available))
 }
 
 export function discoverMachine(launch: Launch, signal: AbortSignal, deadline: number): Promise<MachineCatalog> {

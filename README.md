@@ -42,7 +42,7 @@ To combine replies, open **Export Word…** for each reply and select **Include 
 
 For one-file operations, selecting several files runs them in a batch. Completed files remain available if another file fails. Select **Retry failed items** to try those files again. If a connection failure pauses the batch, select **Check again**, then **Resume unfinished items**. If DocWen cannot confirm a result, select **Check and retry unfinished items** in the panel or **Check and retry this task** in the export window before starting another task. DocWen looks for the original result and uses the same task if it needs to retry. For a merge, arrange the inputs in the order you want them in the result.
 
-The available operations depend on your DocWen installation. They can include Word and spreadsheet conversion, proofreading, text recognition, and merging or splitting PDFs. Mixing PDF, OFD and XPS requires support for those inputs. The panel shows the operations that fit the files you chose.
+The available operations depend on your DocWen installation. They can include Word and spreadsheet conversion, proofreading, text recognition, and merging or splitting PDFs. The panel shows the operations that fit the files you chose.
 
 Unfinished options stay with the current conversation when the panel is closed or resized. Fix the field highlighted in the form before running again. An optional numeric field uses the default when it is empty. If your chosen template or value becomes unavailable after **Refresh**, pick an available value or **DocWen default**. If DocWen stops offering an entire option, select **Clear unavailable options** to keep working with the remaining settings.
 
@@ -50,7 +50,9 @@ Unfinished options stay with the current conversation when the panel is closed o
 
 Each request accepts up to 64 input files, including any images the plugin adds from Markdown links. Inputs are limited to 32 MiB per file and 96 MiB in total. The output can be up to 96 MiB per file and per result group. The 32 MiB per-file input limit also applies when reusing a saved result. Previews are limited to 2 MiB. Longer replies can still be exported. The combined reply text and its linked images share the input limits. For a saved file too large to preview, download the full file. You can run one document task per conversation and up to four on the same Harness host. Each task has five minutes to finish.
 
-Saved results appear newest first by creation time. Ties are sorted by result ID in descending order. Results without a recorded time appear last, also by descending ID. Restoring a conversation’s result folders does not change this order.
+Saved results appear newest first by creation time. Ties are sorted by result ID in descending order. Results without a recorded time appear last, also by descending ID. The last eight characters of the result ID help distinguish identical filenames. Restoring a folder does not change this order.
+
+The plugin opens results saved by 0.1.0 and 0.1.1 without rewriting their manifests. Results live in `docwen-dsh` under the Harness home directory (`DSH_HOME`, usually `~/.dsh`). Stop Harness before backing up or restoring the entire folder, including its permissions. Before restoring, save the current folder separately to preserve newer results. Put the backup back in its original location and reopen the panel in the original conversation. The plugin rebuilds the index from the manifests. Check the filenames, result IDs and downloads. If a result will not open, keep the original and check that the backup includes both `result.json` and `files`.
 
 After restarting the browser, select local files again. Closing a live session or unloading the plugin cancels its active work. When DocWen is still stopping, wait for the previous task to finish stopping before starting another. Saved files remain available through the panel until you remove them.
 

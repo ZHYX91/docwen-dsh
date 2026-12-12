@@ -16,7 +16,7 @@ import { hello, plan, metrics, collectFixture } from './machine-fixture.js'
 import { hash } from '../src/documents.js'
 import { SessionBinding } from '../src/client-session.js'
 import peerSplit from './fixtures/artifact-bundle.pdf-split.json' with { type: 'json' }
-import { assignInputs, bindImagePaths, layoutPlan, MIXED, PDF, withLayoutMerge } from '../src/inputs.js'
+import { assignInputs, bindImagePaths } from '../src/inputs.js'
 import { MAX_DOCUMENT, MAX_FILES_PER_TASK, MAX_PREVIEW } from '../src/limits.js'
 import { DOCX, EXPORT, MARKDOWN } from '../src/machine.js'
 import { hasMarkdownCompanionFiles } from '../src/result-links.js'
@@ -24,8 +24,7 @@ import { ResultStore } from '../src/result-store.js'
 import { DocumentTasks, type TaskPorts } from '../src/tasks.js'
 import { receiveUploads } from '../src/uploads.js'
 
-const OFD = 'application/vnd.ofd',
-  XPS = 'application/vnd.ms-xpsdocument'
+const PDF = 'application/pdf'
 const slot = (m: string[], many = false) => ({
   role: 'source',
   kind: 'resource',
@@ -43,8 +42,11 @@ const cap = (id: string, sources: string[], many = false) => ({
   options_schema: { type: 'object', properties: {}, additionalProperties: false, required: [] },
 })
 const merge = cap('merge.pdf.documents', [PDF], true),
-  convert = cap('convert.ofd.to_pdf', [OFD]),
-  jpeg = cap('convert.jpeg.to_pdf', ['image/jpeg']),
+  pictures = {
+    ...cap('merge.images.to_tiff', ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp', 'image/tiff'], true),
+    output_media_types: ['image/tiff'],
+    output_shape: { ...merge.output_shape, artifact_kinds: ['resource'] },
+  },
   exportWord = {
     ...cap(EXPORT, [MARKDOWN]),
     input_shape: { undeclared_roles: 'reject', slots: [
@@ -62,18 +64,11 @@ const merge = cap('merge.pdf.documents', [PDF], true),
     }, required: [] },
   }
 
-test('discovers only real layout routes and prefers direct mixed merging', () => {
-  assert.throws(() => layoutPlan([merge], [OFD, PDF]), /no Machine conversion/)
-  assert.equal(withLayoutMerge({ capabilities: [merge] }).capabilities.length, 1)
-  const catalog = withLayoutMerge({ capabilities: [merge, convert] })
-  assert.equal(catalog.capabilities.at(-1)?.capability_id, MIXED)
-  assert.throws(() => layoutPlan([merge, convert], [PDF, XPS]), /no Machine conversion/)
-  const direct = cap('merge.layout.documents', [OFD, PDF], true)
-  assert.deepEqual(layoutPlan([merge, convert, direct], [OFD, PDF]), {
-    merge: direct,
-    converters: [undefined, undefined],
-  })
-  assert.deepEqual(layoutPlan([merge, convert], [PDF, OFD, PDF]).converters, [undefined, convert, undefined])
+test('PDF merging never accepts an unsupported mixed layout input', () => {
+  assert.throws(() => assignInputs(merge, [
+    { name: 'a.pdf', media: PDF, bytes: Buffer.from('a') },
+    { name: 'b.ofd', media: 'application/vnd.ofd', bytes: Buffer.from('b') },
+  ]), { code: 'invalid_request' })
 })
 
 test('binds referenced images without rewriting code, ordinary links or visible alt text', () => {
@@ -85,8 +80,6 @@ test('binds referenced images without rewriting code, ordinary links or visible 
   ])
 })
 
-/** Simulate a future OFD adapter at the byte-framed Machine boundary. Actual PDF execution is
- * verified separately against Core; this fixture exercises deterministic failure/cancellation. */
 function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit') {
   const planned: string[] = []
   const plannedInputNames: string[][] = []
@@ -121,7 +114,7 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
         case 'initialize':
           return reply(hello)
         case 'capability/list':
-          return reply({ capabilities: [merge, convert, jpeg, exportWord] })
+          return reply({ capabilities: [merge, pictures, exportWord] })
         case 'resource/list':
           return reply({ kind: r.params.kind, resources: [] })
         case 'task/plan':
@@ -129,7 +122,10 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           planned.push(task.capability_id)
           plannedInputNames.push(task.inputs.map(input => input.logical_path))
           plannedOptions.push(task.options)
-          return reply(plan(task.capability_id, task.options, 'p' + planned.length))
+          return reply({
+            ...plan(task.capability_id, task.options, 'p' + planned.length),
+            output_shape: task.capability_id === pictures.capability_id ? pictures.output_shape : merge.output_shape,
+          })
         case 'task/cancel':
           reply({ task_id: r.params.task_id, state: 'cancellation_requested' })
           return send({ method: 'task/cancelled', params: { task_id: r.params.task_id, sequence: 1, reason: 'cancel', diagnostics: [] } })
@@ -137,11 +133,11 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           const task_id = 't' + planned.length
           reply({ state: 'accepted', task_id })
           const base = { task_id, sequence: 1 }
-          if (task.capability_id === convert.capability_id) {
+          if (task.capability_id === merge.capability_id) {
             if (mode === 'fail')
               return send({
                 method: 'task/failed',
-                params: { ...base, diagnostics: [], error: { category: 'conversion_failed', code: 'ofd_failed', retryable: false, message: 'OFD conversion failed' } },
+                params: { ...base, diagnostics: [], error: { category: 'conversion_failed', code: 'merge_failed', retryable: false, message: 'PDF merge failed' } },
               })
             if (mode === 'cancel') {
               setImmediate(() => cancel())
@@ -150,7 +146,8 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
           }
           const data = Buffer.concat(task.inputs.map((i) => readFileSync(i.locator.path)))
           const isWord = task.capability_id === EXPORT
-          const name = isWord ? 'document.docx' : 'document.pdf'
+          const isImage = task.capability_id === pictures.capability_id
+          const name = isWord ? 'document.docx' : isImage ? 'document.tiff' : 'document.pdf'
           writeFileSync(path.join(task.output.staging_root.path, name), data)
           return send({
             method: 'task/completed',
@@ -170,16 +167,16 @@ function harness(root: string, mode: 'ok' | 'fail' | 'cancel' | 'awaiting-exit')
                 artifacts: [
                   {
                     artifact_id: 'out',
-                    kind: 'document',
+                    kind: isImage ? 'resource' : 'document',
                     suggested_name: name,
                     logical_path: name,
                     locator: name,
                     size_bytes: data.length,
                     sha256: hash(data),
-                    media_type: isWord ? DOCX : PDF,
+                    media_type: isWord ? DOCX : isImage ? 'image/tiff' : PDF,
                   },
                 ],
-                entries: [{ artifact_id: 'out', preferred: true, ordinal: 0, role: 'primary' }],
+                entries: [{ artifact_id: 'out', preferred: true, ordinal: 0, role: isImage ? 'image' : 'primary' }],
                 relations: [],
               },
             },
@@ -523,12 +520,11 @@ test('normalized session image MIME controls preview and the staged extension wi
     assert.match(preview.headers.get('Content-Disposition') ?? '', /scan\.png$/u)
     assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes)
 
-    const converted = await service.run('s', { action: 'process', capabilityId: jpeg.capability_id, sources: [source(photo)] }, signal)
-    assert.equal(converted.label, photo.name)
-    await service.run('s', { action: 'process', capabilityId: jpeg.capability_id,
-      sources: [{ ...source(photo), logicalPath: 'chosen/scan.png' }] }, signal)
+    const converted = await service.run('s', { action: 'process', capabilityId: pictures.capability_id,
+      sources: [source(photo), { ...source(photo), logicalPath: 'chosen/scan.png' }] }, signal)
+    assert.equal(converted.label, photo.name + ' (+1)')
     await service.run('s', { action: 'process', capabilityId: EXPORT, sources: [source(note), source(photo)] }, signal)
-    assert.deepEqual(plannedInputNames, [['scan.jpeg'], ['chosen/scan.png'], ['note.md', 'images/asset-2.jpeg']])
+    assert.deepEqual(plannedInputNames, [['scan.jpeg', 'chosen/scan.png'], ['note.md', 'images/asset-2.jpeg']])
   } finally {
     await service.dispose()
     await rm(root, { recursive: true, force: true })
@@ -1308,13 +1304,13 @@ test('unloading removes private task staging if its previously uncertain exit is
 })
 
 for (const mode of ['ok', 'fail', 'cancel'] as const)
-  test('mixed layout task: ' + mode, async () => {
+  test('ordered PDF merge: ' + mode, async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-layout-'))
     const { service, planned, launches } = harness(root, mode),
       signal = new AbortController().signal,
       id = randomUUID()
     try {
-      const names = ['z.pdf', 'b.ofd', 'a.pdf']
+      const names = ['z.pdf', 'b.pdf', 'a.pdf']
       const uploads = new Map()
       for (const [i] of names.entries()) {
         const field = 'file' + i
@@ -1325,7 +1321,7 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
       const input = {
         intent: {
           action: 'process',
-          capabilityId: MIXED,
+          capabilityId: merge.capability_id,
           sources: names.map((name, i) => ({ kind: 'upload', field: 'file' + i, name })),
           options: {},
         },
@@ -1341,8 +1337,8 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
       if (mode === 'ok') {
         const group = await result
         assert.equal(group.id, id)
-        assert.deepEqual(planned, [convert.capability_id, merge.capability_id])
-        assert.equal(launches(), 2, 'one catalog probe and one execution session for both steps')
+        assert.deepEqual(planned, [merge.capability_id])
+        assert.equal(launches(), 2, 'one catalog probe and one execution session')
         assert.deepEqual(
           group.files.map((f) => f.path),
           ['document.pdf'],
@@ -1367,9 +1363,9 @@ for (const mode of ['ok', 'fail', 'cancel'] as const)
         await service.store.remove('s', id)
       } else {
         if (mode === 'fail') await assert.rejects(result, (error: Error) =>
-          error.cause instanceof MachineError && error.cause.code === 'ofd_failed' && error.cause.terminal === 'failed')
+          error.cause instanceof MachineError && error.cause.code === 'merge_failed' && error.cause.terminal === 'failed')
         else await assert.rejects(result, /conversation was closed/)
-        assert.deepEqual(planned, [convert.capability_id])
+        assert.deepEqual(planned, [merge.capability_id])
       }
       assert.deepEqual(await readdir(await service.store.root('s')), [])
       assert.equal(await service.active('s'), null)

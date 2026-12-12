@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Result } from './documents.js'
 import { checkOptionAvailability, OperationOptions } from './client-options.js'
 import { issueMessage, requestIssue } from './client-messages.js'
-import { api, attachmentChoices, attachmentItem, available, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, LAYOUT_MERGE, resultItem, savedFileOption, savedResultTitle, shifted, sourceSlot, workbenchOptions,
+import { api, attachmentChoices, attachmentItem, capName, compatible, fileMedia, HttpFailure, identifier, IMPORT, itemLabel, jobsFor, resultItem, savedFileOption, savedResultTitle, shifted, sourceSlot, workbenchOptions,
   type Attachment, type Catalog, type Item, type Options, type Text } from './client-model.js'
 import { hasUnconfirmedJobs, type SessionBinding } from './client-session.js'
 import { MAX_PREVIEW } from './limits.js'
@@ -67,14 +67,6 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
   const availability = operation && checkOptionAvailability(operation.options_schema, options, optionDrafts)
   const jobs = operation ? jobsFor(operation, items, options) : []
   const canRun = jobs.length > 0 && availability?.unavailable.length === 0 && !hasUnconfirmedJobs(state.jobs)
-  const layout = items.some(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument'].includes(i.media))
-    && items.length >= 2 && items.every(i => ['application/vnd.ofd', 'application/vnd.ms-xpsdocument', 'application/pdf'].includes(i.media))
-  const pdfMerge = catalog.capabilities.some(c => c.capability_id !== LAYOUT_MERGE && available(c) &&
-    c.operation === 'merge' && c.output_media_types.includes('application/pdf') && sourceSlot(c)?.media_types.includes('application/pdf'))
-  const mixed = catalog.capabilities.find(c => c.capability_id === LAYOUT_MERGE && available(c))
-  const missingRoutes = [...new Set(items.map(i => i.media).filter(m => m !== 'application/pdf' &&
-    !mixed?.input_shape.slots.find(s => s.role === 'source')?.media_types.includes(m)))]
-    .map(m => (m === 'application/vnd.ofd' ? 'OFD' : 'XPS') + ' → PDF')
   function changeItems(next: Item[]) {
     const incompatible = selected && !catalog.capabilities.some(c => c.capability_id === selected && compatible(c, next))
     const suggestedImport = selectingSection && (!selected || incompatible) && next.length > 0
@@ -146,9 +138,6 @@ export function Workbench({ binding, catalog, attachments, results, busy, select
       </select></label>
       {!choices.length && <p>{t('This DocWen installation offers no operation for this combination of files.',
         '这组文件没有匹配的操作。请换一种文件，或分开处理。')}</p>}
-      {layout && !choices.some(c => c.capability_id === LAYOUT_MERGE || c.operation === 'merge' && c.output_media_types.includes('application/pdf')) &&
-        <p>{t('Unavailable in this DocWen installation: ', '当前安装的博文简记缺少可用操作：')}
-          {pdfMerge ? missingRoutes.join(', ') : t('PDF merge','PDF 合并')}</p>}
       {operation && availability && <div key={operation.capability_id}>
         <OperationOptions t={t} schema={operation.options_schema} options={options} setOptions={setOptions} catalog={catalog} availability={availability}
           drafts={optionDrafts} setDrafts={optionDrafts => binding.updateWorkbench({ optionDrafts })}/>

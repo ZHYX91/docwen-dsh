@@ -48,13 +48,16 @@ test('attachment selections use the admitted image MIME while retaining the orig
   const [choice] = attachmentChoices([{ id: 'image', name: 'scan.png', mediaType: 'image/jpeg', bytes: 80 }], en => en)
   const selected = attachmentItem(choice)
   assert.equal(selected.label, 'scan.png')
-  const jpeg = capability('convert.jpeg.to_pdf', [{ ...pdf, media_types: ['image/jpeg'] }])
-  const png = capability('convert.png.to_pdf', [{ ...pdf, media_types: ['image/png'] }])
-  assert.ok(compatible(jpeg, [selected]))
+  const pictures = capability('merge.images.to_tiff', [{
+    role: 'source', min_items: 2, media_types: ['image/jpeg', 'image/png', 'image/bmp', 'image/gif', 'image/webp', 'image/tiff'],
+  }])
+  const png = capability('convert.png.to_ocr_markdown', [{ ...pdf, media_types: ['image/png'] }])
+  assert.ok(compatible(pictures, [selected, item('other.png')]))
   assert.ok(!compatible(png, [selected]))
-  const [job] = jobsFor(jpeg, [selected], {})
+  const [job] = jobsFor(pictures, [selected, item('other.png')], {})
   assert.deepEqual(JSON.parse(String(wireIntent(job.intent).body)).sources, [
     { kind: 'attachment', attachmentId: 'image', attachmentName: 'scan.png' },
+    item('other.png').source,
   ])
 })
 
@@ -131,7 +134,7 @@ test('retry sends only failed rows, keeps successful files and preserves chronol
     const taskId = query.get('taskId')!
     calls.push({ label, taskId })
     if (calls.length === 1) return Response.json({error:'rejected'},{status:422})
-    return Response.json(result(taskId))
+    return Response.json({ ...result(taskId), created: new Date(calls.length).toISOString() })
   })
   const binding = new SessionBinding('session')
   await binding.submit([exportJob('one'),exportJob('two')])
@@ -384,10 +387,10 @@ test('cancelling uses the running session task ID and prevents every undispatche
   assert.deepEqual(binding.snapshot().jobs.map(j=>j.status),['cancelled','cancelled'])
 })
 
-test('only a selection needing layout conversion offers the composite merge', () => {
-  const mixed = capability('docwen-dsh.merge-layouts',[{role:'source',min_items:2,media_types:['application/pdf','application/vnd.ofd']}])
-  assert.equal(compatible(mixed,[item('a.pdf'),item('b.pdf')]),false)
-  assert.equal(jobsFor(mixed,[item('a.pdf'),item('b.ofd')],{}).length,1)
+test('PDF merging accepts PDF files in order and rejects layouts without a real conversion route', () => {
+  const merge = capability('merge.pdf.documents', [{ role: 'source', min_items: 2, media_types: ['application/pdf'] }])
+  assert.equal(compatible(merge, [item('a.pdf'), item('b.ofd')]), false)
+  assert.equal(jobsFor(merge, [item('a.pdf'), item('b.pdf')], {}).length, 1)
 })
 test('completed file rows release their upload references while failed rows remain retryable', async t => {
   let calls=0
