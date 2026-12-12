@@ -4,6 +4,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink,
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { buildMarkdownBindings, MarkdownError, parseMarkdownAnalysis, verifyText } from '@zhyx91/docwen-machine-client'
 import { hash, snapshot } from '../src/documents.js'
 import { outputStage, recheck, sourceLength } from '../src/machine-stage.js'
 
@@ -86,4 +87,34 @@ test('the pinned Machine client archive matches its local receipt and npm lock',
   const bytes = await readFile('vendor/' + file)
   assert.equal((await readFile('vendor/SHA256SUMS', 'utf8')).trim(), hash(bytes) + '  ' + file)
   assert.equal(entry.integrity, 'sha512-' + createHash('sha512').update(bytes).digest('base64'))
+})
+
+// Exercise the package against the exported 2.1 vectors only. DSH runtime sessions use 2.0.
+test('the pinned client verifies segmented reference labels and their binding digest', async () => {
+  const manifest = JSON.parse(await readFile('contracts/conformance-manifest.json', 'utf8'))
+  const requestPath = 'fixtures/valid/markdown-resource-requests.segments.json'
+  const text: string = manifest.fixtures.find((row: { path: string }) => row.path === requestPath).source_text
+  const verify = (value: string) => verifyText({
+    input_id: 'source', sha256: hash(value), size_bytes: Buffer.byteLength(value),
+  }, value, { maxBytes: 1024, sha256: hash })
+  const source = await verify(text)
+  const parts = await Promise.all(text.split('\n\n').map(verify))
+  const bytes = await readFile('contracts/' + requestPath)
+  const report = JSON.parse(bytes.toString())
+  const bindings = JSON.parse(await readFile('contracts/fixtures/valid/markdown-resource-bindings.segments.json', 'utf8'))
+  assert.equal(hash(bytes), bindings.analysis_sha256)
+  const parse = (data: Buffer) => parseMarkdownAnalysis(data, source, {
+    template_name: report.consumption.template_id, markdown_extensions: report.markdown_extensions,
+    source_segments: report.source_segments,
+  }, { parts, sha256: hash, artifact: { size_bytes: data.length, sha256: hash(data) } })
+  const analysis = await parse(bytes)
+  assert.deepEqual(analysis.requests[0].reference_prefixes, [])
+  assert.deepEqual(analysis.requests[0].definition_prefixes, [])
+  assert.deepEqual(buildMarkdownBindings(analysis, bindings.items, [{
+    input_id: 'image', role: 'linked_resource', kind: 'resource', media_type: 'image/png', logical_path: 'a.png',
+    locator: { kind: 'local_path', path: path.resolve('a.png') }, size_bytes: 1, sha256: hash('x'),
+  }]), bindings)
+  await assert.rejects(parse(await readFile('contracts/fixtures/invalid/markdown-resource-requests.cross-segment.json')), MarkdownError)
+  delete report.requests[0].reference_prefixes
+  await assert.rejects(parse(Buffer.from(JSON.stringify(report))), MarkdownError)
 })

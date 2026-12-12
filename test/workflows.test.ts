@@ -22,6 +22,17 @@ test('selects inline and reference-style images but leaves code and ordinary lin
   ])
 })
 
+test('quoted multiline reference labels bind through the DSH 2.0 image path without analysis fields', () => {
+  const reference = '![图][A\r\n> B]'
+  const source = '> ' + reference + '\r\n\r\n> [a\r\n> b]: chart.png'
+  assert.deepEqual(imageTargets(source), [{ token: reference, url: 'chart.png' }])
+  const token = '![图](images/image-1.png)'
+  assert.deepEqual(bindImagePaths(source, new Map([[reference, 'images/image-1.png']])), {
+    markdown: '> ' + token + '\r\n\r\n> [a\r\n> b]: chart.png',
+    images: [{ authored_token: token, logical_path: 'images/image-1.png' }],
+  })
+})
+
 test('image spans use the original UTF-16 string including a BOM without YAML', () => {
   for (const [before, after] of [['前文', '正文'], ['🪷', '🗺️'], ['', '']]) {
     const token = '![图](foo.png)'
