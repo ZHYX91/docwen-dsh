@@ -1,4 +1,5 @@
 import { useId, useState, type ChangeEvent } from 'react'
+import { allowedOcrChoice } from './task-request.js'
 import type { Catalog, OptionDrafts, Options, Schema, Text } from './client-model.js'
 
 const labels: Record<string, [string, string]> = {
@@ -27,7 +28,7 @@ function optionLabel(value: string | number, t: Text): string {
     row: ['Rows','按行'], col: ['Columns','按列'], cell: ['Cells','按单元格'],
     punct_required: ['After punctuation','标点后合并'], never: ['Never','从不'], always: ['Always','始终'],
     text: ['Plain text','纯文本'], word_native: ['Word numbering','Word 原生编号'],
-    file: ['Separate file','独立文件'], embed: ['Embed','嵌入'], omit: ['Omit','忽略'],
+    file: ['Separate file','独立文件'], base64: ['Inline (Base64)','内嵌（Base64）'], embed: ['Embed','嵌入'], omit: ['Omit','忽略'],
     image_md: ['Image Markdown','图片 Markdown'], main_md: ['Main Markdown','主 Markdown'],
     fill: ['Fill','填充'], empty: ['Leave blank','留空'], marker: ['Add marker','添加标记'],
     wiki_embed: ['Wiki embed','Wiki 嵌入'], wiki_link: ['Wiki link','Wiki 链接'],
@@ -66,7 +67,7 @@ export function checkOptionAvailability(schema: Schema, options: Options, drafts
   const clearedDrafts = { ...drafts }
   for (const key of new Set([...Object.keys(options), ...Object.keys(drafts)])) {
     const field = Object.hasOwn(fields, key) ? fields[key] : undefined
-    if (!field || key === 'markdown_resource_bindings') {
+    if (!field || key === 'markdown_resource_bindings' || !allowedOcrChoice(options, key, options[key])) {
       unavailable.push([key])
       delete clearedOptions[key]
       delete clearedDrafts[key]
@@ -119,11 +120,11 @@ export function OperationOptions(props: Props & { availability: Availability }) 
 function OptionFields({ schema, options, setOptions, catalog, t, drafts, setDrafts }: Props) {
   const fields = Object.entries(schema.properties ?? {}).filter(([key]) => key !== 'markdown_resource_bindings')
   return <>{fields.map(([key, spec]) => <Field key={key} name={key} spec={spec} required={schema.required?.includes(key)}
-    value={options[key]} setValue={value => setOptions(update(options, key, value))}
+    options={options} value={options[key]} setValue={value => setOptions(update(options, key, value))}
     draft={drafts[key]} setDraft={value => setDrafts(update(drafts, key, value))} catalog={catalog} t={t} />)}</>
 }
-function Field({ name, spec, value, setValue, catalog, required, t, draft, setDraft }: {
-  name: string; spec: Schema; value: unknown; setValue(next: unknown): void; catalog: Catalog; required?: boolean; t: Text
+function Field({ name, spec, options, value, setValue, catalog, required, t, draft, setDraft }: {
+  name: string; spec: Schema; options: Options; value: unknown; setValue(next: unknown): void; catalog: Catalog; required?: boolean; t: Text
   draft?: string | OptionDrafts; setDraft(next: string | OptionDrafts | undefined): void
 }) {
   const id = useId()
@@ -142,8 +143,9 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
     ? catalog.templates.filter(r => r.target === spec['x-docwen-resource-target'])
     : spec['x-docwen-resource-kind'] === 'numbering-schemes' ? catalog.numberingSchemes : undefined
   if (resources || spec.enum || spec.type === 'boolean') {
-    const choices = resources?.map(r => ({ value: r.id, label: r.name })) ?? spec.enum?.map(v => ({ value: v, label: optionLabel(v,t) }))
+    const offered = resources?.map(r => ({ value: r.id, label: r.name })) ?? spec.enum?.map(v => ({ value: v, label: optionLabel(v,t) }))
       ?? [{ value: true, label: t('On', '开启') }, { value: false, label: t('Off', '关闭') }]
+    const choices = offered.filter(choice => allowedOcrChoice(options, name, choice.value))
     const defaultLabel = choices.find(choice => choice.value === spec.default)?.label
     const unavailable = value !== undefined && !choices.some(choice => choice.value === value)
     const message = unavailable ? t('The selected option is unavailable. Choose an available option or DocWen default.',
@@ -157,6 +159,10 @@ function Field({ name, spec, value, setValue, catalog, required, t, draft, setDr
       {choices.map(c => <option key={String(c.value)} value={String(c.value)}>{c.label}</option>)}
     </select>
     if (unavailable) feedback = <p id={id + '-unavailable'} role="status">{message}</p>
+    else if (name === 'recognize_tables' && choices.length < offered.length)
+      feedback = <p>{t('Turn on text recognition to recognize tables.', '请先开启文字识别，再开启表格识别。')}</p>
+    else if (name === 'ocr_placement' && choices.length < offered.length)
+      feedback = <p>{t('Inline images use the main Markdown file for OCR text.', '内嵌图片的 OCR 文字写入主 Markdown 文件。')}</p>
   } else if (spec.type === 'array') {
     const integers = spec.items?.type === 'integer'
     const raw = typeof draft === 'string' ? draft : value === undefined ? ''

@@ -10,6 +10,8 @@ import { test } from 'node:test'
 import { collectBundle, hash, readResult, readResultFile, snapshot } from '../src/documents.js'
 import { hello, plan, capability, completed, runFixture, collectFixture } from './machine-fixture.js'
 import { discoverMachine, type ManagedProcess } from '../src/machine.js'
+import { fileMedia, jobsFor, wireIntent, workbenchOptions } from '../src/client-model.js'
+import { parseTaskRequest } from '../src/task-request.js'
 import { DocWenIssue } from '../src/issues.js'
 import { MAX_DOCUMENT, MAX_RESULT } from '../src/limits.js'
 
@@ -146,6 +148,58 @@ test('runs a discovered limited capability and preserves input order, public opt
     assert.deepEqual(progress, [37])
   } finally { await rm(tmp, { recursive: true, force: true }) }
 })
+
+for (const ext of ['html', 'enex', 'xlsx']) {
+  test(ext + ' keeps OCR defaults implicit from workbench through Machine planning', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'docwen-ocr-')))
+    try {
+      const route = 'convert.' + ext + '.to_markdown'
+      const name = 'source.' + ext, media = fileMedia(name)
+      const input = await snapshot(tmp, Buffer.from('x'), name, media, 'source', 'resource')
+      const ocr = ext === 'xlsx' ? 'to_md_enable_ocr' : 'recognize_text'
+      const cap = {
+        ...capability(route), output_media_types: ['text/markdown'],
+        output_shape: { ...capability(route).output_shape, cardinality: 'many' },
+        input_shape: { undeclared_roles: 'reject', slots: [
+          { role: 'source', kind: 'resource', media_types: [media], min_items: 1, max_items: 1 },
+        ] },
+        options_schema: { type: 'object', additionalProperties: false, properties: {
+          image_mode: { type: 'string', default: 'file', enum: ['file', 'base64'] },
+          ocr_placement: { type: 'string', default: 'image_md', enum: ['image_md', 'main_md'] },
+          [ocr]: { type: 'boolean', default: false },
+          recognize_tables: { type: 'boolean' },
+        } },
+      }
+      function requestOptions(options: Json) {
+        const [job] = jobsFor(cap, [{ key: name, label: name, media, source: { kind: 'workspace', path: name } }],
+          { ...workbenchOptions(cap), image_mode: 'base64', ...options })
+        return parseTaskRequest(JSON.parse(String(wireIntent(job.intent).body))).options
+      }
+      assert.throws(() => requestOptions({ ocr_placement: 'image_md' }), { code: 'invalid_request' })
+      assert.throws(() => requestOptions({ recognize_tables: true }), { code: 'invalid_request' })
+      assert.throws(() => requestOptions({ [ocr]: false, recognize_tables: true }), { code: 'invalid_request' })
+      for (const settings of [{}, { [ocr]: false }, { [ocr]: true, recognize_tables: true }]) {
+        const expected = { image_mode: 'base64', ...settings }
+        let stage = ''
+        const terminal = await runFixture(peer(({ id, method, params }, send) => {
+          if (method === 'capability/list') return send({ id, result: { capabilities: [cap] } })
+          if (method === 'task/plan') {
+            assert.deepEqual((params as Json).options, expected)
+            stage = (params as { output: { staging_root: { path: string } } }).output.staging_root.path
+            return send({ id, result: { ...plan(route, { [ocr]: false, ...expected, ocr_placement: 'main_md' }),
+              output_shape: cap.output_shape } })
+          }
+          assert.equal(method, 'task/execute')
+          send({ id, result: { state: 'accepted', task_id: 'task.1' } })
+          const done = completed(stage, 'text/markdown')
+          done.params.sequence = 1
+          send(done)
+        }), route, [input], requestOptions(settings), signal)
+        assert.equal(terminal.task_id, 'task.1')
+      }
+    } finally { await rm(tmp, { recursive: true, force: true }) }
+  })
+}
 
 test('does not dispatch a capability that became unavailable after earlier discovery', async () => {
   const ids: unknown[] = []

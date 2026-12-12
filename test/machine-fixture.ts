@@ -29,13 +29,14 @@ export const plan = (id: string, options: unknown = {}, plan_id = 'p') => ({
   output_shape: shape, warnings: [], limitations: [],
 })
 export const metrics = { duration_ms: 1, input_bytes: 1, output_bytes: 1 }
-export function completed(root: string) {
-  writeFileSync(path.join(root, 'result.pdf'), 'x')
+export function completed(root: string, media = 'application/pdf') {
+  const name = media === MARKDOWN ? 'result.md' : 'result.pdf'
+  writeFileSync(path.join(root, name), 'x')
   return { method: 'task/completed', params: { task_id: 'task.1', sequence: 2, metrics, diagnostics: [], bundle: {
     schema: 'docwen.artifact_bundle.v3', layout_schema: 'docwen.artifact_layout.v1',
     task_id: 'task.1', bundle_id: 'bundle.1', producer: { name: 'DocWen', product_version: hello.server.version, machine_protocol: 'docwen.machine.v2' },
-    artifacts: [{ artifact_id: 'out', kind: 'document', suggested_name: 'result.pdf', locator: 'result.pdf',
-      logical_path: 'result.pdf', size_bytes: 1, sha256: hash('x'), media_type: 'application/pdf' }],
+    artifacts: [{ artifact_id: 'out', kind: 'document', suggested_name: name, locator: name,
+      logical_path: name, size_bytes: 1, sha256: hash('x'), media_type: media }],
     entries: [{ artifact_id: 'out', role: 'primary', ordinal: 0, preferred: true }], relations: [],
   } } }
 }
