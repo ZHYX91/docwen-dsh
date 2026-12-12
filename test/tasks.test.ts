@@ -1,7 +1,7 @@
 import { MachineError } from '@zhyx91/docwen-machine-client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import nodeFs, { readFileSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import fs, { mkdtemp, mkdir, realpath, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -1181,6 +1181,97 @@ for (const [name, markdown] of [
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a same-ID cancel during a real staged file read returns 499 to the still-connected caller', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-cancel-read-'))
+  const { service, planned } = harness(root, 'ok')
+  const { routeHandler } = await import('../src/host.js')
+  const dispatch = routeHandler(service)
+  const taskId = randomUUID()
+  const endpoint = 'http://test/api/docwen-dsh'
+  const original = nodeFs.createReadStream
+  let cancellation: Promise<Response> | undefined, streamError: string | undefined
+  const monitor = t.mock.method(nodeFs, 'createReadStream', (...args: Parameters<typeof original>) => {
+    const stream = original(...args)
+    if (path.basename(String(args[0])) === 'file0') {
+      stream.once('error', error => { streamError = error.name })
+      stream.once('data', () => {
+        cancellation = dispatch(new Request(endpoint + '?sessionId=s&action=cancel', {
+          method: 'POST', headers: { 'x-docwen-dsh': '1', 'content-type': 'application/json' },
+          body: JSON.stringify({ taskId }),
+        }))
+      })
+    }
+    return stream
+  })
+  syncBuiltinESMExports()
+  try {
+    const body = new FormData()
+    body.set('file0', new File([Buffer.alloc(512 * 1024)], 'a.pdf'), 'file0')
+    body.set('file1', new File(['b'], 'b.pdf'), 'file1')
+    body.set('intent', JSON.stringify({ action: 'process', capabilityId: merge.capability_id, sources: [
+      { kind: 'upload', field: 'file0', name: 'a.pdf' }, { kind: 'upload', field: 'file1', name: 'b.pdf' },
+    ] }))
+    const request = new Request(endpoint + '/upload?sessionId=s&action=run&taskId=' + taskId, {
+      method: 'POST', headers: { 'x-docwen-dsh': '1' }, body,
+    })
+    const response = await dispatch(request)
+    assert.ok(cancellation)
+    assert.deepEqual(await (await cancellation).json(), { ok: true })
+    assert.equal(request.signal.aborted, false)
+    assert.equal(streamError, 'AbortError')
+    assert.equal(response.status, 499)
+    assert.equal((await response.json()).code, 'request_cancelled')
+    assert.deepEqual(planned, [])
+    assert.equal(await service.active('s'), null)
+    assert.deepEqual(await readdir(await service.store.root('s')), [])
+  } finally {
+    monitor.mock.restore()
+    syncBuiltinESMExports()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+for (const mode of ['ok', 'awaiting-exit'] as const) {
+  test('a late cancellation preserves the settled outcome: ' + mode, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-late-cancel-'))
+    const { service, confirmExit } = harness(root, mode)
+    const id = randomUUID(), signal = new AbortController().signal
+    let cancelled = false
+    const store = service.store
+    const record = store.record.bind(store), publish = store.publish.bind(store)
+    store.record = async (...args) => {
+      if (args[3] === 'awaiting_exit') cancelled = service.cancel('s', id)
+      await record(...args)
+    }
+    store.publish = async (...args) => {
+      await publish(...args)
+      cancelled = service.cancel('s', id)
+    }
+    try {
+      const input = path.join(root, 'demo.pdf')
+      await writeFile(input, 'x')
+      const pending = service.submit('s', id, signal, async () => ({
+        intent: { action: 'process', capabilityId: merge.capability_id,
+          sources: ['file0', 'file1'].map(field => ({ kind: 'upload', field, name: field + '.pdf' })) },
+        uploads: new Map(['file0', 'file1'].map(field => [field, { path: input, size: 1 }])),
+      }))
+      if (mode === 'ok') {
+        assert.equal((await pending).id, id)
+        assert.equal((await store.get('s', id)).result.id, id)
+      } else {
+        await assert.rejects(pending, { code: 'process_exit_unconfirmed' })
+        assert.deepEqual(await service.active('s'), { id, phase: 'awaiting_exit' })
+      }
+      assert.equal(cancelled, true)
+    } finally {
+      confirmExit()
+      await service.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 test('streams multipart files into the task directory under server-assigned paths', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'docwen-upload-'))

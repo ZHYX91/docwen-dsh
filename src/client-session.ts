@@ -330,14 +330,16 @@ export class SessionBinding {
           if (saved) {
             this.acceptResult(saved)
             queue[index] = finish(queue[index], 'done', taskId)
+          } else if (beforeRetry.status === 'uncertain') {
+            // Even a definite rejection or cancellation can precede the host's saved-ID
+            // check. Only a matching result confirms the outcome of the earlier POST.
+            queue[index] = { ...beforeRetry, error: 'result_unconfirmed' }
           } else if (error instanceof HttpFailure && error.code === 'request_cancelled') {
             queue[index] = finish(queue[index], 'cancelled')
           } else {
-            // A rejected retry does not resolve an earlier attempt whose outcome was unknown.
-            const rejected = connectionIssue ? beforeRetry.status !== 'uncertain' : error instanceof HttpFailure && (
+            const rejected = !!connectionIssue || error instanceof HttpFailure && (
               [400, 403, 404, 413, 422].includes(error.status) ||
-              error.code === 'task_timeout' ||
-              (error.code === 'task_busy' && beforeRetry.status !== 'uncertain')
+              error.code === 'task_timeout' || error.code === 'task_busy'
             )
             queue[index] = { ...queue[index], status: rejected ? 'failed' : 'uncertain',
               error: requestIssue(error, rejected ? 'operation_failed' : 'result_unconfirmed') }

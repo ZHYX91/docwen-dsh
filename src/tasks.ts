@@ -394,8 +394,11 @@ export class DocumentTasks {
     try {
       return await done
     } catch (error) {
-      if (!(error instanceof UnconfirmedExit) && deadline.aborted && signal.reason === deadline.reason)
-        throw new DocWenIssue('task_timeout')
+      if (error instanceof UnconfirmedExit) throw error
+      // Node streams wrap a task cancellation in AbortError. The HTTP caller may
+      // still be connected because the cancellation came from a separate POST.
+      if (signal.reason instanceof DocWenIssue && signal.reason.code === 'request_cancelled') throw signal.reason
+      if (deadline.aborted && signal.reason === deadline.reason) throw new DocWenIssue('task_timeout')
       throw error
     } finally {
       this.running.delete(id)

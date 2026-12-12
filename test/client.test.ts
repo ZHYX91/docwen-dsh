@@ -347,6 +347,56 @@ test('a rejected retry cannot settle an older attempt whose outcome is unknown',
   assert.deepEqual(attempts, [attempts[0], attempts[0]])
 })
 
+for (const [code, status] of [
+  ['session_unavailable', 404], ['request_cancelled', 499], ['task_timeout', 504], ['task_busy', 409],
+  ['invalid_request', 400], ['file_access_denied', 403], ['input_too_large', 413], ['operation_failed', 422],
+] as const) {
+  test('retry ' + code + ' cannot discard a published export while session readback is unavailable', async t => {
+    const posts: string[] = []
+    const dispatched = delayed<void>(), cancelled = delayed<Response>()
+    let restored = false
+    t.mock.method(globalThis, 'fetch', async (address: string, init: RequestInit) => {
+      const query = new URL(address, 'http://test').searchParams
+      if (query.get('action') === 'result') {
+        assert.equal(query.get('resultId'), posts[0])
+        return restored ? Response.json(result(posts[0])) : Response.json({ code: 'session_unavailable' }, { status: 404 })
+      }
+      if (query.get('action') === 'cancel') {
+        assert.equal(JSON.parse(String(init.body)).taskId, posts[0])
+        cancelled.resolve(Response.json({ code }, { status }))
+        return Response.json({ ok: true })
+      }
+      assert.equal(query.get('action'), 'run')
+      posts.push(query.get('taskId')!)
+      if (posts.length === 1) throw new TypeError('Published, then lost the response')
+      dispatched.resolve()
+      return code === 'request_cancelled' ? cancelled.promise : Response.json({ code }, { status })
+    })
+    const binding = new SessionBinding('session')
+    await binding.submit([exportJob('reply')])
+    const original = binding.snapshot().jobs[0]
+    assert.equal(original.status, 'uncertain')
+    const retry = binding.retry(original.taskId)
+    if (code === 'request_cancelled') {
+      await dispatched.promise
+      await binding.cancel()
+    }
+    await retry
+    const pending = binding.snapshot().jobs[0]
+    assert.equal(pending.status, 'uncertain')
+    assert.equal(pending.taskId, posts[0])
+    assert.deepEqual(pending.intent, original.intent)
+    await binding.submit([exportJob('reply')])
+    assert.deepEqual(posts, [original.taskId, original.taskId])
+    restored = true
+    await binding.retry(original.taskId)
+    assert.equal(binding.snapshot().jobs[0].status, 'done')
+    assert.equal(binding.snapshot().jobs[0].resultId, original.taskId)
+    assert.deepEqual(binding.snapshot().results.map(row => row.id), [original.taskId])
+    assert.equal(posts.length, 2, 'Recovery must use the saved result without a third POST')
+  })
+}
+
 test('the task reports a definite busy rejection, an external cancellation, and an unconfirmed saved result', async t => {
   const replies = [
     ['task_timeout', 504], ['task_busy', 409], ['request_cancelled', 499], ['result_already_saved', 409],
