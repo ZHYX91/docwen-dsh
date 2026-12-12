@@ -92,7 +92,10 @@ function delayed<T>() {
   const promise = new Promise<T>(res => {resolve=res})
   return {promise,resolve}
 }
-function result(id:string) { return {id, label:id, primary:'main', created:'2026-01-01', files:[], warnings:[]} }
+function result(id:string) {
+  const main = { id: 'main', path: 'note.md', media: 'text/markdown', bytes: 1, sha256: 'a'.repeat(64) }
+  return {id, label:id, primary:'main', created:'2026-01-01', files:[main], warnings:[]}
+}
 const exportJob = (id:string): Job => ({status:'queued',label:id,intent:{action:'export',messageIds:[id],options:{}}})
 test('same-named saved files keep distinct localized option and selection labels with their original IDs', () => {
   const file = { path: 'Conversation.docx', bytes: 11, media: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: '' }
@@ -181,6 +184,115 @@ test('lost replies recover only the owning result and do not redispatch complete
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2], posts[0])
 })
+test('a matching list entry settles an unconfirmed task only with a valid primary file', async t => {
+  const posts: string[] = []
+  let rows: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'list') return Response.json({ results: rows })
+    if (query.get('action') === 'result') return Response.json({ ...result(posts[0]), primary: '', files: [] })
+    posts.push(query.get('taskId')!)
+    throw new TypeError('Lost reply')
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('reply')])
+  const saved = result(posts[0])
+  for (const row of [result('other'), { ...saved, primary: '', files: [] }, { ...saved, primary: 'missing' },
+    { ...saved, files: [{ ...saved.files[0], sha256: '' }] }]) {
+    rows = [row]
+    await binding.refreshResults()
+    assert.equal(binding.snapshot().jobs[0].status, 'uncertain')
+  }
+  rows = [saved]
+  await binding.refreshResults()
+  const [job] = binding.snapshot().jobs
+  assert.deepEqual([job.status, job.resultId, job.error], ['done', saved.id, undefined])
+  await binding.retry()
+  assert.equal(posts.length, 1)
+})
+
+test('a successful list read during retry prevents a duplicate POST even if direct readback fails', async t => {
+  const posts: string[] = []
+  let reads = 0
+  const lookup = delayed<Response>()
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'list') return Response.json({ results: [result(posts[0])] })
+    if (query.get('action') === 'result') return ++reads === 1 ? Response.json({}, { status: 404 }) : lookup.promise
+    posts.push(query.get('taskId')!)
+    throw new TypeError('Lost reply')
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('reply')])
+  const retry = binding.retry()
+  await binding.refreshResults()
+  lookup.resolve(Response.json({}, { status: 404 }))
+  await retry
+  assert.equal(binding.snapshot().jobs[0].status, 'done')
+  assert.equal(posts.length, 1)
+})
+
+test('only a committed deletion retires its matching task and cannot trigger replay', async t => {
+  const posts: string[] = []
+  const deleting = delayed<Response>()
+  let deletes = 0
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'delete') return ++deletes === 1 ? Response.json({ ok: false }) : deleting.promise
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    if (query.get('action') === 'list') return Response.json({ results: [{ ...result(posts[0]), primary: '', files: [] }] })
+    posts.push(query.get('taskId')!)
+    if (posts.length === 1) throw new TypeError('Lost reply')
+    return Response.json(result(posts.at(-1)!))
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit([exportJob('reply'), exportJob('another')])
+  await binding.refreshResults()
+  await binding.remove(posts[0])
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['uncertain', 'done'])
+  const removal = binding.remove(posts[0])
+  await binding.retry()
+  deleting.resolve(Response.json({ ok: true, warning: 'cleanup_pending' }))
+  await removal
+  await binding.retry()
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.taskId), [posts[1]])
+  assert.equal(posts.length, 2)
+  await binding.submit([exportJob('new')])
+  assert.equal(posts.length, 3)
+  assert.notEqual(posts[0], posts[2])
+})
+
+test('stopping checks releases lost inputs without reporting failure, deleting or resending', async t => {
+  const posts: string[] = []
+  t.mock.method(globalThis, 'fetch', async (address: string) => {
+    const query = new URL(address, 'http://test').searchParams
+    if (query.get('action') === 'list') return Response.json({ results: [result(posts[0])] })
+    if (query.get('action') === 'result') return Response.json({}, { status: 404 })
+    assert.equal(query.get('action'), 'run')
+    posts.push(query.get('taskId')!)
+    if (posts.length <= 2) throw new TypeError('Lost reply')
+    return Response.json(result(posts.at(-1)!))
+  })
+  const binding = new SessionBinding('session')
+  await binding.submit(jobsFor(capability('convert.pdf', [pdf]), [item('a.pdf'), item('b.pdf')], {}))
+  binding.stopChecking(posts[0])
+  const first = binding.snapshot().jobs[0]
+  assert.equal(first.status, 'dismissed')
+  assert.equal(first.error, undefined)
+  assert.ok(first.intent.action === 'process' && !first.intent.inputs.length)
+  await binding.retry(posts[0])
+  await binding.submit([exportJob('new')])
+  assert.equal(posts.length, 2, 'another unconfirmed task still requires attention')
+  await binding.refreshResults()
+  assert.deepEqual(binding.snapshot().jobs.map(job => job.status), ['done', 'uncertain'])
+  binding.stopChecking(posts[1])
+  await binding.retry()
+  assert.equal(posts.length, 2)
+  await binding.submit([exportJob('new')])
+  assert.equal(posts.length, 3)
+  assert.equal(new Set(posts).size, 3)
+})
+
 test('a lost export and unavailable readback keep the exact attempt until it is checked or retried', async t => {
   const posts: string[] = []
   const checking = delayed<void>()
